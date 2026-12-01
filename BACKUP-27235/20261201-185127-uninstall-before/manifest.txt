@@ -1,0 +1,11 @@
+file    /bin/start_screen.sh -> system/bin/start_screen.sh
+link    /opt/conn/bin/carplay/mm-ipod (the plugin's link; its original is in the folders below)
+file    /opt/conn/bin/Connectivity -> system/opt/conn/bin/Connectivity
+file    /opt/conn/data/carplay/carplay.ini -> system/opt/conn/data/carplay/carplay.ini
+absent  /opt/hmi/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
+absent  /opt/hmi/ID5/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
+file    /opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw -> system/opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw
+file    /opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged.pbw -> system/opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged.pbw
+folder  /var/opt/hmi/data/rw/Plugins/CarPlayMenu -> folders/var/opt/hmi/data/rw/Plugins/CarPlayMenu
+folder  /var/opt/hmi/data/rw/carplaymenu -> folders/var/opt/hmi/data/rw/carplaymenu
+folder  /var/opt/carplay-advanced-backups/originals -> folders/var/opt/carplay-advanced-backups/originals

@@ -1,0 +1,6 @@
+#!/bin/ksh
+# CarPlayMenu: route guidance: mm-ipod with /var/opt/hmi/data/rw/Plugins/CarPlayMenu/librghook.so
+R=/var/opt/hmi/data/rw; [ -d $R ] || R=/fs/sda1/opt/hmi/data/ID5
+mkdir -p /var/iap/pps
+export LD_PRELOAD=$R/Plugins/CarPlayMenu/librghook.so${LD_PRELOAD:+:$LD_PRELOAD}
+exec $R/carplaymenu/bin/mm-ipod "$@"

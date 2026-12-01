@@ -1,0 +1,15 @@
+CarPlay Advanced Settings installer 1.5.6; install; backup: /var/opt/carplay-advanced-backups/20261201-105447-3498010-install
+Backups written and compared.
+Plugin files staged and compared with the originals.
+Route-guidance wrapper (mm-ipod + librghook) staged (the turn-by-turn install).
+Remounting /fs/sda0/ read-write for /bin/start_screen.sh (as the official install guide does).
+Links for the switched-on options made with the new boot.sh.
+  earlier backup removed: 20261201-064340-6008943-install
+  earlier backup removed: 20261201-105139-21811230-uninstall
+Earlier backups removed: 2 (only this one is kept; the system originals stay in /var/opt/carplay-advanced-backups/originals).
+Space on /var/opt now: 413560 KiB free.
+SUCCESS: install completed. Previous files: /var/opt/carplay-advanced-backups/20261201-105447-3498010-install ; system originals: /var/opt/carplay-advanced-backups/originals
+Turn-by-turn HUD route guidance installed. It loads into mm-ipod, which is started per CarPlay session: reconnect the phone
+(or restart the head unit) to apply. The HUD-only menu (directions, Debug logs, Car and HUD type) appears in Media/Radio after a restart
+where the car is coded for apps (A4A). Fullscreen, knob tilts and the touchpad need the full install (--full).
+Reconnect CarPlay for the directions (no reboot needed for them); restart the head unit for the HUD-only menu (--restart-hmi).

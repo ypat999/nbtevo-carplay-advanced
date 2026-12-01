@@ -1,0 +1,11 @@
+file    /bin/start_screen.sh -> system/bin/start_screen.sh
+file    /opt/conn/bin/carplay/mm-ipod -> system/opt/conn/bin/carplay/mm-ipod
+file    /opt/conn/bin/Connectivity -> system/opt/conn/bin/Connectivity
+file    /opt/conn/data/carplay/carplay.ini -> system/opt/conn/data/carplay/carplay.ini
+absent  /opt/hmi/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
+absent  /opt/hmi/ID5/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
+file    /opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw -> system/opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw
+file    /opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged.pbw -> system/opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged.pbw
+absent  /var/opt/hmi/data/rw/Plugins/CarPlayMenu
+absent  /var/opt/hmi/data/rw/carplaymenu
+absent  /var/opt/carplay-advanced-backups/originals

@@ -1,0 +1,11 @@
+CarPlay Advanced Settings installer 1.3.0; uninstall; backup: /var/opt/carplay-advanced-backups/20261201-105139-21811230-uninstall
+Original kept: /opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw -> /var/opt/carplay-advanced-backups/originals/Spec_State_Merged-common.pbw
+Original kept: /opt/conn/bin/Connectivity -> /var/opt/carplay-advanced-backups/originals/Connectivity
+Original kept: /opt/conn/data/carplay/carplay.ini -> /var/opt/carplay-advanced-backups/originals/carplay.ini
+Backups written and compared.
+/bin/start_screen.sh without the hook is identical to the kept original.
+Remounting /fs/sda0/ read-write for /bin/start_screen.sh (as the official install guide does).
+Link removed: /opt/conn/bin/carplay/mm-ipod (the original is used from the next start of its process)
+SUCCESS: uninstall completed. Previous files: /var/opt/carplay-advanced-backups/20261201-105139-21811230-uninstall ; system originals: /var/opt/carplay-advanced-backups/originals
+Running processes keep the plugin until the head unit restarts.
+Restart the head unit to apply (or run again with --restart-hmi).

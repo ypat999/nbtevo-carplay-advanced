@@ -1,0 +1,29 @@
+X11 forwarding request failed
+Note: sync is not installed; no explicit filesystem flush will be requested.
+Action: uninstall; plugin source: not needed
+HMI: NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71
+Backups first (nothing is changed before its backup is written and compared):
+  /bin/start_screen.sh -> <backup>/start_screen.sh
+  Spec_State_Merged.pbw: no MINI iDrive 5 layout on this unit (a BMW uses the common one)
+  /opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw -> /var/opt/carplay-advanced-backups/originals/Spec_State_Merged-common.pbw (kept once)
+  /opt/conn/bin/carplay/mm-ipod: original already kept in /var/opt/carplay-advanced-backups/originals/mm-ipod (compared again)
+  /opt/conn/bin/Connectivity -> /var/opt/carplay-advanced-backups/originals/Connectivity (kept once)
+  /opt/conn/data/carplay/carplay.ini -> /var/opt/carplay-advanced-backups/originals/carplay.ini (kept once)
+  /var/opt/hmi/data/rw/Plugins/CarPlayMenu -> <backup>/plugin (moved)
+  /var/opt/hmi/data/rw/carplaymenu -> <backup>/settings (moved)
+Changes:
+  remove /var/opt/hmi/data/rw/Plugins/CarPlayMenu (moved to the backup)
+  /bin/start_screen.sh: remove the boot-hook line
+  remove the plugin path-manager links (only links, never a file), so the originals are used again
+Space on /var/opt: 422456 KiB free, about 9619 KiB needed.
+CarPlay Advanced Settings installer 1.3.0; uninstall; backup: /var/opt/carplay-advanced-backups/20261201-105139-21811230-uninstall
+Original kept: /opt/hmi/data/ro/common/widget/generated/Spec_State_Merged.pbw -> /var/opt/carplay-advanced-backups/originals/Spec_State_Merged-common.pbw
+Original kept: /opt/conn/bin/Connectivity -> /var/opt/carplay-advanced-backups/originals/Connectivity
+Original kept: /opt/conn/data/carplay/carplay.ini -> /var/opt/carplay-advanced-backups/originals/carplay.ini
+Backups written and compared.
+/bin/start_screen.sh without the hook is identical to the kept original.
+Remounting /fs/sda0/ read-write for /bin/start_screen.sh (as the official install guide does).
+Link removed: /opt/conn/bin/carplay/mm-ipod (the original is used from the next start of its process)
+SUCCESS: uninstall completed. Previous files: /var/opt/carplay-advanced-backups/20261201-105139-21811230-uninstall ; system originals: /var/opt/carplay-advanced-backups/originals
+Running processes keep the plugin until the head unit restarts.
+Restart the head unit to apply (or run again with --restart-hmi).

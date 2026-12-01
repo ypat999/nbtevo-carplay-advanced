@@ -1,0 +1,40 @@
+X11 forwarding request failed
+Note: sync is not installed; the filesystems are flushed through libcpprobe.so (libc's sync) instead.
+Action: install; plugin source: /fs/sda1/opt/carplay-advanced-upload/CarPlayMenu
+HMI: NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71
+Note: ID5_1803-510-1749MA_Build_71 is a supported build for the full plugin in this script (supported_table), but the HUD-only install
+  was asked for. If an app chose it, the app's own list of supported builds does not have this build yet: update the app,
+  or run the full install: install --mode full --kind id5 --hmi ID5_1803-510-1749MA_Build_71 (or this script from a computer with --full).
+Backups first (nothing is changed before its backup is written and compared):
+  /bin/start_screen.sh -> <backup>/start_screen.sh
+  /opt/conn/bin/carplay/mm-ipod: original already kept in /var/opt/carplay-advanced-backups/originals/mm-ipod (compared again)
+Changes:
+  install /var/opt/hmi/data/rw/Plugins/CarPlayMenu from /fs/sda1/opt/carplay-advanced-upload/CarPlayMenu
+  build the route-guidance wrapper in /var/opt/hmi/data/rw/carplaymenu (a copy of mm-ipod + the librghook preload); hud_guidance switch on
+  /bin/start_screen.sh: add the boot-hook line after the shebang
+  relink the switched-on system files with the new boot.sh
+Cluster: no Ethernet KOMBI (connect failed or timed out): MOST HUDTerminal (BMW F-series 6WA or 6WB cluster, or a MINI; asked when the plugin starts).
+  most: CarPlay directions on the MOST HUDTerminal (librghook-most.so).
+  Drawn on MOST from mm-ipod (without the full plugin): seen working on 6WA clusters (BMW F25 X3, F31) and a 6WB with HUD (F11).
+  On a MINI choose Car and HUD type > MINI, or MINI + HUD with a head-up display (1.5.3), then reconnect CarPlay. The HUD finds
+  its MOST transmission type itself (0, or 4 on the MINI F56 of issue #41); --hud-tx 0|4 fixes it.
+  The HUD-only menu learns the BMW navigation's HUD set-up when the HMI starts (1.4.9): after this install, restart the
+  head unit once (or wait for the next start of the car) before judging the cluster and the HUD.
+  If nothing shows: /var/iap/rghook.log after a CarPlay route (menu Debug logs > HUD debug log on), or the hud-probe action.
+  Shown in the cluster, and in the HUD if one is fitted. Recorded in /var/opt/hmi/data/rw/carplaymenu/cluster.
+Space on /var/opt: 415144 KiB free, about 3375 KiB needed.
+CarPlay Advanced Settings installer 1.5.6; install; backup: /var/opt/carplay-advanced-backups/20261201-105447-3498010-install
+Backups written and compared.
+Plugin files staged and compared with the originals.
+Route-guidance wrapper (mm-ipod + librghook) staged (the turn-by-turn install).
+Remounting /fs/sda0/ read-write for /bin/start_screen.sh (as the official install guide does).
+Links for the switched-on options made with the new boot.sh.
+  earlier backup removed: 20261201-064340-6008943-install
+  earlier backup removed: 20261201-105139-21811230-uninstall
+Earlier backups removed: 2 (only this one is kept; the system originals stay in /var/opt/carplay-advanced-backups/originals).
+Space on /var/opt now: 413560 KiB free.
+SUCCESS: install completed. Previous files: /var/opt/carplay-advanced-backups/20261201-105447-3498010-install ; system originals: /var/opt/carplay-advanced-backups/originals
+Turn-by-turn HUD route guidance installed. It loads into mm-ipod, which is started per CarPlay session: reconnect the phone
+(or restart the head unit) to apply. The HUD-only menu (directions, Debug logs, Car and HUD type) appears in Media/Radio after a restart
+where the car is coded for apps (A4A). Fullscreen, knob tilts and the touchpad need the full install (--full).
+Reconnect CarPlay for the directions (no reboot needed for them); restart the head unit for the HUD-only menu (--restart-hmi).
