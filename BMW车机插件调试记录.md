@@ -1,7 +1,7 @@
 # BMW F35 车机插件调试记录
 
-> 记录时间：2026-12-01（同日代码核对 + 夜间实测后更新，**换机前完整快照**）
-> 环境：BMW F35 330Li（NBT Evo，市场名 ID6 / 镜像命名 ID5_1803，见 4.0）+ Windows 11 离线机 + WSL Ubuntu + ENET
+> 记录时间：2026-12-01（同日代码核对 + 夜间实测后更新，**换机前完整快照**）；2026-12-02 换机后更新（tx 根因确诊与 2.0.0 移植见 4.12，高德复测判读见 4.10）
+> 环境：BMW F35 330Li（NBT Evo，市场名 ID6 / 镜像命名 ID5_1803，见 4.0）+ Windows 11 离线机 + WSL Ubuntu + ENET；12-02 起为新机（Windows 11 + WSL2 Ubuntu-22.04），仓库路径 `~/git/nbtevo-carplay-advanced`
 > 涉及仓库：ypat999 fork（本工作仓库，含 `release-2.0.0` 与 `third_party` 子模块）、st1ng 上游、PirouetteFlip 6wb、iDriveDeck
 
 ---
@@ -38,14 +38,21 @@
 | 验证结果 | 苹果地图全链路正常：`route_state 0→3→6`、`0x5202` 动作、`40 calls sent / 40 answered / refused 0`、风挡副本 `copies 1` |
 | 未验证 | 风挡副本箭头是否切头、HUD 中文路名是否显示（下次上车看） |
 
+### 1.2 进展补记（2026-12-02，换机后）
+
+- **1.5.0 无箭头根因确诊**：本车 HUDTerminal 的画图调用只认 DSI 传输类型 **4**（tx 0 一律被 `code 41` 拒绝，与 MINI F56 issue #41 同类；BMW 原厂导航自身就用 4）。1.5.0 / 原 2.0.0 固定 tx 0 → 全部被拒 → 无箭头；6wb fork（v1.5.6，含上游 1.5.2/1.5.3 的 tx 自动机制）因此能画。详见 4.12。
+- **tx 自动机制已移植进 release-2.0.0**（src/hud.h、src/probe.cpp、tools/hud_probe.sh、安装器 `--hud-tx`），语法验证通过，**未构建、未装车**（WSL 无 clang）。
+- **高德/百度症状确认**：原厂导航 ✓、苹果地图 ✓、高德 ✗、百度 ✗（均无任何显示）——与 4.9 debug_log 结论一致；链路本身已通（苹果能画即证 tx/几何/双终端正常），问题收窄到 4.11 的"订阅声明不到位"假设，复测判读见 4.10。
+
 ---
 
 ## 2. 仓库与用途
 
 | 仓库 | 远端 | 本地路径 | 分支/版本 | 用途 |
 |---|---|---|---|---|
-| **nbtevo-carplay-advanced（本工作仓库）** | `https://github.com/ypat999/nbtevo-carplay-advanced` | `~/git/carplay/nbtevo-carplay-advanced` | `release-2.0.0`（HEAD `ae64267`） | 个人 fork，日常开发/试验 |
+| **nbtevo-carplay-advanced（本工作仓库）** | `https://github.com/ypat999/nbtevo-carplay-advanced` | `~/git/nbtevo-carplay-advanced`（换机后） | `release-2.0.0`（HEAD `3d92b85`，另有未提交的 tx 移植改动，见 4.12） | 个人 fork，日常开发/试验 |
 | 6WB 构建（子模块） | `https://github.com/PirouetteFlip/bmw-evo-id6-carplay-advanced-6wb` | `third_party/bmw-evo-id6-carplay-advanced-6wb`（gitlink `a595e17`，v1.5-1-ga595e17） | `main` | **现车安装的版本**，6WB + 风挡 HUD 修复 |
+| EntryNav2 HUD（子模块） | `https://github.com/cerary/entrynav2-carplay-hud` | `third_party/entrynav2-carplay-hud`（gitlink `c021a94`） | `main` | EntryNav2 平台同类实现，协议/渲染参考（见 4.11） |
 | 上游 | `https://github.com/st1ng/nbtevo-carplay-advanced` | 未单独 clone（已 fetch 分支） | `main` 1.5.0 / `release-2.0.0` | 原作者的更新来源 |
 | iDriveDeck（inotbarnacle） | — | 旧 Windows 机 `\\192.168.1.50\misc\software\BMWCoding\iDriveDeck` | — | My Vehicle 下的仪表 App 套件（BoostDeck/ShiftDeck/WarmDeck/LaunchDeck/故障码等） |
 | 离线清单 | — | `\\192.168.1.50\misc\software\BMWCoding\iDriveDeck_离线安装清单.md` | — | iDriveDeck 离线安装步骤 |
@@ -59,30 +66,29 @@
 - `tools/hud_probe.sh`、`tools/hud_sim.sh`、`tools/hud_c05.py`（2.0.0 新增）
 - 旧 Windows 机的共享路径 `\\192.168.1.50\misc\software\BMWCoding\...` 仍然可用（换机后如需旧资料再访问）
 
-### 2.1 仓库结构与工作流（2026-12-01 换机前状态）
+### 2.1 仓库结构与工作流（2026-12-02 更新）
 
 ```
-~/git/carplay/
-├── nbtevo-carplay-advanced/          ← ypat999 fork，当前分支 release-2.0.0
-│   ├── src/                          ← hud.h / rghook.c / cpm.cpp / kombi.h / altscreen.h(2.0.0)
-│   ├── tools/                        ← hud_probe.sh / hud_sim.sh / hud_c05.py(2.0.0) / hu_discover.py
-│   ├── tests/                        ← pytest：test_hud_*.py、test_altscreen.py 等
-│   ├── BACKUP/                       ← 装机备份（未跟踪，25M）
-│   ├── BMW车机插件调试记录.md         ← 本文档
-│   ├── .gitmodules                   ← 子模块定义
-│   └── third_party/
-│       ├── bmw-evo-id6-carplay-advanced-6wb/   ← 子模块（现车安装版本，内含 BACKUP/ 23M）
-│       └── reference/                          ← PR #13 离线快照（未跟踪）
-└── nbtevo-carplay-advanced.bak-20261201/       ← 替换前旧目录（27M，确认后可删）
+~/git/nbtevo-carplay-advanced/      ← ypat999 fork，当前分支 release-2.0.0（换机后直接在 ~/git 下，旧机 ~/git/carplay/ 层级不再使用）
+├── src/                          ← hud.h / rghook.c / cpm.cpp / kombi.h / altscreen.h(2.0.0)
+├── tools/                        ← hud_probe.sh / hud_sim.sh / hud_c05.py(2.0.0) / hu_discover.py
+├── tests/                        ← pytest：test_hud_*.py、test_altscreen.py 等
+├── BACKUP-27235/                 ← 装机备份（未跟踪；换机后由 BACKUP/ 改名）
+├── BMW车机插件调试记录.md         ← 本文档
+├── .gitmodules                   ← 子模块定义
+└── third_party/
+    ├── bmw-evo-id6-carplay-advanced-6wb/   ← 子模块（现车安装版本，内含 BACKUP/ 23M）
+    ├── entrynav2-carplay-hud/              ← 子模块（EntryNav2 同类实现，见 4.11）
+    └── reference/                          ← PR #13 mhtml + issue #32 html 离线快照（未跟踪）
 ```
 
 分支与提交：
 
 | 分支 | 提交 | 说明 |
 |---|---|---|
-| `release-2.0.0` | `ae64267 Merge branch 'main' into release-2.0.0` | **当前工作分支**，比 1.5.0 多 8 个提交（见 4.8） |
-| `main` | `f4fcbd6 nbtevo-carplay-advanced 1.5.0 (bug fixes)` | 与 fork 远端 main 一致 |
-| 子模块 | `a595e17` | PirouetteFlip `main`，即车上正在跑的构建 |
+| `release-2.0.0` | `3d92b85 init`（换机后重建历史，线性含 `e809ba2` 子模块注册 → `ae64267` merge） | **当前工作分支**，含 2.0.0 全部内容（见 4.8）+ 未提交的 tx 移植（见 4.12） |
+| `main` | `3d92b85`（与 release-2.0.0 同点位；领先 origin/main 10 个提交，未推送） | 远端 origin/main 仍在上游 1.5.0 附近 |
+| 子模块 | `a595e17`（6wb，车上构建）/ `c021a94`（entrynav2） | PirouetteFlip `main` v1.5.6 即车上正在跑的构建 |
 
 工作流备忘：
 
@@ -261,11 +267,12 @@ sh carplay-advanced.sh restart --host root@169.254.199.99
 | `debug_log` | CarPlay 级（rghook）：记录 0x52xx 与控制消息 ID（**需重连 CarPlay**） |
 | `cluster` | `most` / `kombi` / `both` |
 | `alt_screen`（仅 2.0.0） | `"[宽] [高] [extendedFeatures 0/1] [main type 0/1]"`，CarPlay 第二屏探针 |
-| `hud_tx`（仅 2.0.0） | 绘图调用的 DSI 发送类型 |
+| `hud_tx` | `0` / `4`：固定 DSI 发送类型并禁用自动；**不写 = 自动**（本车必留空，见 4.12）（2.0.0 移植后） |
+| `hud_tx_found` | tx 自动机制的持久化文件：证实 4 写 "4"、证实 0 删除；系统维护，勿手改（2.0.0 移植后） |
 
 测试工具：
 
-- `tools/hud_probe.sh`：句柄/尺寸/颜色/框测试
+- `tools/hud_probe.sh`：句柄/尺寸/颜色/框测试；`TX=0|4 ksh hud_probe.sh sizes` 指定 DSI 发送类型（缺省用插件当前值：hud_tx / hud_tx_found / 0）
 - `tools/hud_sim.sh`：写假路线到 `/var/iap/pps/routeguidance`，分离"显示问题"与"数据问题"
 - `tools/hud_c05.py`（2.0.0）：把任意 PNG 以 `ImageAddBitmap (0xC05)` 推到 82/00 或 82/02 的句柄（可画进度条/封面）
 - `tools/hu_discover.py`（2.0.0）：发现车机/网络
@@ -302,7 +309,7 @@ sh carplay-advanced.sh restart --host root@169.254.199.99
 | 项目 | 平台 | 特点 |
 |---|---|---|
 | ftojke/BMW-iDrive6-CarPlay-HUD（61★） | G30 ID6，KOMBI SOME/IP | Apple/Google Maps，PolyForm 非商业许可 |
-| cerary/entrynav2-carplay-hud（11★） | EntryNav2，MOST 82/00，纯 C | iAP2 0x5201/2/4、UTF-16BE 中文、0x021D/0x021E 矢量渲染、车道 |
+| cerary/entrynav2-carplay-hud（11★） | EntryNav2，MOST 82/00，纯 C；**已收进 `third_party/` 子模块** | iAP2 0x5201/2/4、UTF-16BE 中文、0x021D/0x021E 矢量渲染、车道（详见 4.11） |
 | JustAnotherPU/waze-hud（28★） | iDrive 7 | Waze |
 | huddiedev/bmw-carplay-hud（13★） | NBT Evo | Windows 向导，Google Maps |
 | bigfu-99/bmw-hud-nav | iDrive 7 (MGU) | **高德**，自绘矢量路网，mgu-store 安装 |
@@ -415,10 +422,62 @@ https://github.com/user-attachments/files/35262157/nbtevo-carplay-F30-6WB-HUD-Re
 cat /var/iap/rghook.log | grep "RG "
 ```
 
-判读：
+症状基线（2026-12-02 确认）：原厂导航 ✓、苹果地图 ✓、高德 ✗、百度 ✗（均无任何显示），与 4.9 debug_log 一致——链路本身通（苹果能画即证 tx/几何/双终端正常），问题在 App 侧数据；百度按 4.9 结论走 UI 流、无解，复测不必再花时间。
 
-- 出现 `0x5202`（动作）与 `0x5201` 路名/距离 → **高德可用**（预计无 0x5204 车道）；
-- 仍只有 `19="高德地图"` → 本车条件不满足，回到苹果地图。
+判读（决策树）：
+
+| 日志结果 | 结论 | 下一步 |
+|---|---|---|
+| 出现 `0x5202`（动作）与 `0x5201` 路名/距离 | **高德可用**（预计无 0x5204 车道） | 收工 |
+| 仍只有 `19="高德地图" 20=00`，且 grep 到 `0x5200` | 声明/订阅已在位（6wb 版自带 `patch_ident`/`inject_start`），高德仍声明 `SupportsRGD=0` 不发 → App 侧 | 4.11 剩余实验①：收到 `SupportsRGD=0` 的 `0x5201` 时补发 `0x5200` |
+| 仍只有 App 名，无 `0x5200` | `inject_start` 触发条件（0x1D02+0xAA05）未满足，或 `log_mid` 只记前 400 条错过窗口 | 查触发时机；兜底同样走 4.11 实验①（主动补发） |
+
+### 4.11 entrynav2-carplay-hud（cerary）对比分析（2026-12-01，已收进 third_party/ 子模块）
+
+EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类实现：CarPlay 进程 `LD_PRELOAD` shim 抓 iAP2 → 独立 `hud_bridge` 守护进程 → 原厂 `libvmostclient` 画 MOST `0x82/00` 光学 HUD。纯 C，PolyForm Noncommercial 1.0.0 许可（个人学习/自车可用，禁商用；搬运代码再分发需保留其版权声明）。
+
+**不可移植**：二进制、hook 符号（`libNmeSDK`）、闭源 `libvmostclient.so.1.6.0`、systemd 部署均限 EntryNav2；本车 NBT Evo 走 mm-ipod + librghook。能复用的是协议知识与渲染思路。
+
+**可借鉴（按价值排序）**：
+
+1. **读数据机制：总仓库已全部实现且更完整——2026-12-02 核对，此前"订阅声明不到位"假设作废**。机制对照：entrynav2 shim 改写外发 `0x1D01` ↔ 本仓库 `patch_ident`（`src/rghook.c:281`，param 6 加 `0x5200/0x5203`、param 7 加 `0x5201/0x5202/0x5204`）；`0x001E` 组件声明 ↔ `rg_component`（`src/rghook.c:265`）；0x1D02 后延迟 500ms ×3 发 `0x5200` ↔ `inject_start`（`src/rghook.c:912`；车上 6wb 版在 `third_party/bmw-evo-id6-carplay-advanced-6wb/src/rghook.c:1138`，触发条件 0x1D02+0xAA05，见 6wb `AGENTS.md:431-434`）；hud_bridge 解析 ↔ `on_rg_locked`（`src/rghook.c:744`，128 maneuver 槽 + 48 车道组，已解析 0x5202 岔路角度 `jtype/nang/exit_angle`）。**高德真相**：4.9 抓包里 param 19 = `0x0013 SourceName`、param 20 = `0x0014 SourceSupportsRGD`——高德主动声明"不支持 RGD"，按 iAP2 语义此后不会发 0x5202/路名/距离；能收到 0x5201 即证明订阅链路是活的，责任在 App 侧（与 tangshijiao 结论一致）。**剩余 accessory 侧实验**：① 收到 `SupportsRGD=0` 的 `0x5201` 时**补发 `0x5200`**（entrynav2 为会话后延迟 500ms ×3 重试，entrynav2 `src/carplay_shim.c:167-177`；本仓库只在会话建立时发一次）；② 能力声明值对齐 entrynav2（字符串 64/64/64/128、maneuver 容量 10，本仓库为 0x100/6，`src/rghook.c:271-277`）。均半天级改动，一次上车可证真伪。
+2. **中文编码独立印证**：`0x00 + UTF-16BE + 0x0000` 结尾、纯 ASCII 才用 `0x01`（与 issue #32 的"编码字节写 0"一致）；另可抄 `sanitize_street_text()`：过滤非 BMP Emoji、截断 24 字、空路名增量不覆盖缓存。
+3. **0x021E 硬件圆弧**：`ImageAddCircle (0x021E)`（1=full / 2=fill / 3=arc，0.1° 精度、3 点钟逆时针）用于箭头圆角、环岛、S 弯、终点圆标；0x021D 多边形本车已被 6wb fork 验证，**0x021E 在 NBT Evo 未验证**，值得用 hud-probe 试一次。柱状距离条也可用多边形矩形按距离缩放实现，不必走 0xC05 位图。
+4. **原厂让权机制（对应 4.1 冲突层）**：监听 `0x0200/0x0204/0x0205 (IsVisible)` 主动检测原厂抢占并让权；HUD Error 后暂停 5 秒；静止画面 12 秒保活；重算路 2.5 秒防抖——比"原厂绘制压制、停 5 秒恢复"的被动体验更有章法。
+5. **工程实践**：FNV-1a 分级差分渲染（倒计时只刷 Distance 文本、不重绘图形画布）、trylock 环形队列保证不阻塞 CarPlay 接收线程、主机端单元测试（与本仓库 pytest 习惯一致）。
+
+源码位置：`third_party/entrynav2-carplay-hud/`（重点 `src/carplay_shim.c`、`src/hud_render.c`、`src/hud_bridge.c`、`include/iap2_rgd.h`、`include/vmost_api.h`）。
+
+### 4.12 tx（DSI 传输类型）根因确诊与 2.0.0 移植（2026-12-02）
+
+**症状**：主仓库 1.5.0 / 原 2.0.0 装车无箭头（hud-probe 也不画）；6wb fork 一切正常。
+
+**根因**：画图 HUDTerminal 调用（send 末参数）的 DSI 传输类型（tx），本车终端只认 **4**，tx 0 一律被 `code 41`（kErrNotAvailable=0x41）拒绝；BMW 原厂导航自身就用 4。1.5.0 / 原 2.0.0 固定 tx 0 → 全被拒 → 无箭头。fork 含上游 1.5.2/1.5.3 的 tx 自动机制（upstream issue #41 MINI F56 同类、#45 静默检测），因此能画。注意**因车/固件而异**：issue #32 的 F30（ID5_2003）用 1.3.2-6wb（无 tx 机制、固定 0）也能画。
+
+**fork 的自动机制**（移植来源 `third_party/bmw-evo-id6-carplay-advanced-6wb/src/hud.h`）：
+
+- `txRule`：tx 0 被拒 code 41 ≥3 次且无 ResultAck → 切另一类型（每会话最多 2 次，0→4→0）；
+- `txSilence`：首图 3 秒完全沉默且有 ≥4 个回环 echo → 从 0 试一次 4（issue #45）；
+- `txKeep`：证实 4 → 写 `hud_tx_found` 持久化，下次启动直接用；证实 0 → 删除该文件；
+- C04 尺寸检测两种 tx 各问一轮、不计数；AudioMaster 音量手势恒 tx 0；测试通道批次用另一类型时暂停计数 10 秒（`g_txAside`）；
+- `hud_tx` 开关写 `0`/`4` 则固定并禁用自动；否则读 `hud_tx_found`（证实过的值）。
+
+**移植范围（已完成，工作区未提交）**：
+
+| 文件 | 改动 |
+|---|---|
+| `src/hud.h` | 状态变量与接收计数（code 41 / ResultAck / 回环 echo）、txRule/txSilence/txKeep/txSwitch、measureBox 被拒自动重问、readTx（hud_tx 语义合并 + hud_tx_found）、call/runCmds 接 g_tx、首图摘要加 transmission type |
+| `src/probe.cpp` | `clearMost()` 加 `hud::readTx()`（清旧会话箭头时用对 tx） |
+| `tools/hud_probe.sh` | `TX=0|4` 环境变量（向测试通道写 `tx` 行） |
+| `carplay-advanced.sh` | `--hud-tx 0|4|auto`；probe 改 tx 0/4 双批次 + 分组统计（各类型应答/拒答/41 计数，检测到"0 全拒 41、4 正常"时提示 `--hud-tx 4`）；status 显示 hud_tx_found |
+
+**验证状态**：安装器 `bash -n` ✓；cpm/probe/rghud `gcc -fsyntax-only` ✓（仅 64 位 gcc 指针宽度误报，armv7 clang 无此问题）；**armv7 clang 完整构建未做**（WSL 无 clang/ld.lld，`sudo apt` 需密码装不了）。
+
+**装车验证步骤**（换装前先 uninstall 6wb fork——同一安装路径不能混装，见 10.3）：
+
+1. `sh build.sh`（需 clang 环境）→ `install --hud`；
+2. 连 iPhone 发起导航，预期日志：tx 0 被拒 41 ×3 → 自动切 4 → 画图 → `hud_tx_found` 落盘为 4，之后启动直接用 4；
+3. 或安装时 `--hud-tx 4` 直接强制；`status` 看 `hud_tx_found`，`hud-probe` 看 tx 0/4 分组统计。
 
 ---
 
@@ -482,12 +541,16 @@ iDriveDeck 卸载：安装器 Operation 选 `Uninstall`；ECU 相关设置不会
 - [x] 关闭 debug_log（`rm .../carplaymenu/debug_log`）
 - [x] 本地仓库换成 fork，切到 `release-2.0.0`，6wb 收进 `third_party/` 子模块
 - [x] 文档整理并推送到 fork（本文）
+- [x] tx 根因确诊（本车只认 tx 4）+ fork 自动机制移植进 release-2.0.0（12-02，见 4.12；未构建未装车）
 
 未完成 / 下一步：
 
+- [ ] **2.0.0+tx 构建**：装 clang/ld.lld 进 WSL（需 sudo 密码）或换有 clang 的机器跑 `sh build.sh`，然后换装验证（先 uninstall 6wb fork），步骤见 4.12
 - [ ] 风挡 HUD 副本箭头是否切头（苹果地图跑一段，重点看风挡）
 - [ ] HUD 中文路名是否显示；空白则试 `echo utf16 > hud_text_enc`
 - [ ] **高德复测**（静音 + 车机屏启动 + 原厂导航初始化 + debug_log），见 4.10
+- [ ] 高德复测顺带 `grep 0x5200`（判读见 4.10 决策树）；若订阅已发而高德仍 `20=00`，做 4.11 剩余实验：①收到 `SupportsRGD=0` 时补发 `0x5200`，②能力声明对齐 entrynav2（64/64/64/128/10）
+- [ ] 用 hud-probe 验证 NBT Evo 是否支持 `0x021E` 硬件圆弧（见 4.11）
 - [ ] `alt_screen` 探针实验：checkout `release-2.0.0` → 编译安装 → `echo "640 480 1 1" > alt_screen` → 高德导航 → 看 `/dev/shmem/cppinch.log` 里 iPhone 是否来要流 111
 - [ ] C05 位图试画进度条：`python3 tools/hud_c05.py pattern bands 221x20 -o /tmp/batch && python3 tools/hud_c05.py push /tmp/batch --host root@169.254.199.99 --inst 2`
 - [ ] 想拿柱状距离条 + 车道：去 issue #32 里 @tangshijiao 索取私有构建
@@ -507,8 +570,9 @@ git clone --recurse-submodules https://github.com/ypat999/nbtevo-carplay-advance
 cd nbtevo-carplay-advanced
 
 # 2) 确认分支与子模块
-git branch -vv                 # 期望：* release-2.0.0 ae64267
+git branch -vv                 # 期望：* release-2.0.0 3d92b85
 git submodule status           # 期望：a595e17... third_party/bmw-evo-id6-carplay-advanced-6wb
+                               #       c021a94... third_party/entrynav2-carplay-hud
 
 # 3) 加 upstream（可选）
 git remote add upstream https://github.com/st1ng/nbtevo-carplay-advanced
@@ -522,7 +586,7 @@ git fetch upstream
 | 系统 | Windows 11 + WSL2 Ubuntu（或原生 Linux） |
 | 网络 | ENET 网线；WSL 用镜像网络；Bavarian 需外网（可连手机热点） |
 | 常用命令 | `git`、`python3`、`ssh`、`sshpass`（脚本非免密时）、`curl` |
-| 编译 | `sh build.sh`（macOS 用 clang+ld.lld；Linux 用 gcc；产物在 `plugin/` 与 `out/`） |
+| 编译 | `sh build.sh`（需 clang + ld.lld；**本机 WSL 未装**，目前只能 `gcc -fsyntax-only` 语法检查；`out/tilt.inc` 为语法检查 stub，build.sh 每次重新生成；产物在 `plugin/` 与 `out/`） |
 | 车机 | `169.254.199.99`；重启后需 Bavarian 重新 Enable SSH |
 
 ### 10.3 车机侧现状（不要重复装）
@@ -535,14 +599,15 @@ git fetch upstream
 
 | 内容 | 位置 | 说明 |
 |---|---|---|
-| 装机备份 `BACKUP/` | 本仓库与子模块内各一份 | **未跟踪**，不在 git 里；重要，建议拷移动硬盘 |
-| PR #13 离线快照 | `third_party/reference/`（3.7M） | 未跟踪；原文见 https://github.com/st1ng/nbtevo-carplay-advanced/pull/13 |
+| 装机备份 `BACKUP-27235/` | 本仓库根（换机后由 BACKUP/ 改名；子模块内另有 `BACKUP/`） | **未跟踪**，不在 git 里；重要，建议拷移动硬盘 |
+| PR #13 + issue #32 离线快照 | `third_party/reference/`（mhtml + html，约 4.3M） | 未跟踪；原文见上游 PR #13 / issue #32 |
+| tx 移植改动 | 工作区 4 个文件（src/hud.h、src/probe.cpp、tools/hud_probe.sh、carplay-advanced.sh） | **未提交**；推送前先 commit（见 4.12） |
 | issue #32 整合包 | 曾下载到 `/tmp/f30pkg/` | 重启即失；可重新下载（见 4.7） |
 | iDriveDeck 与离线清单 | 旧 Windows 机 `\\192.168.1.50\misc\software\BMWCoding\` | 换机后仍可从旧机/共享访问 |
 
 ---
 
-## 11. 时间线（2026-12-01）
+## 11. 时间线（2026-12-01 – 12-02）
 
 | 时间 | 事件 |
 |---|---|
@@ -554,3 +619,5 @@ git fetch upstream
 | 21:00 | 下载并解包 issue #32 的 ZIP，核对源码（强制 UTF-16BE、82/02 校准、hud_blink） |
 | 21:30 | 本地仓库换成 fork，切 `release-2.0.0`，6wb 移入 `third_party/` 子模块 |
 | 22:00 | 本文档完善并推送，准备换机 |
+| 22:00 后 | 添加 cerary/entrynav2-carplay-hud 为子模块（`c021a94`），完成对比分析（见 4.11）；`core.filemode=false` 修复 Windows 侧假 mode diff |
+| 12-02 | 换机后继续：确诊 1.5.0 无箭头根因 = tx 0 被 code 41 拒（本车只认 tx 4，issue #41 同类）；完成 fork tx 自动机制 → release-2.0.0 移植（见 4.12，语法验证通过、未构建装车）；reference/ 补 issue #32 存档；高德/百度症状确认（原厂✓ 苹果✓ 高德✗ 百度✗），复测判读补进 4.10 |
