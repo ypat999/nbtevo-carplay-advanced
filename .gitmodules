@@ -1,3 +1,6 @@
 [submodule "third_party/bmw-evo-id6-carplay-advanced-6wb"]
 	path = third_party/bmw-evo-id6-carplay-advanced-6wb
 	url = https://github.com/PirouetteFlip/bmw-evo-id6-carplay-advanced-6wb.git
+[submodule "third_party/entrynav2-carplay-hud"]
+	path = third_party/entrynav2-carplay-hud
+	url = https://github.com/cerary/entrynav2-carplay-hud
