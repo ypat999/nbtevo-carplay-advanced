@@ -50,6 +50,8 @@
 #                                                items: 0010 distance to destination, 0020 arrival time, 0400 navigation (as found in
 #                                                the 6WB in emulation; get first and OR the bits in, e.g. "ksel get" then "ksel 0430")
 #   ksh hud_probe.sh msg <fb> <inst> <fkt> <op> [hex]   any MOST message to the cluster (all hex), answers to us from the log
+# TX=0 or TX=4 before any of them (TX=4 ksh hud_probe.sh sizes) sends its calls with that DSI transmission type (the test channel's
+# "tx" line); without it, the type the HUD uses (0, or 4 on a terminal that refuses 0 with code 41: issue #41).
 # Handles are decimal or 0x-hex. Copy:  ssh root@<hu> 'cat > /var/hud_probe.sh' < tools/hud_probe.sh
 CMD=/dev/shmem/carplaymenu-hudcmd
 PLUGIN=/var/opt/hmi/data/rw/Plugins/CarPlayMenu
@@ -68,7 +70,12 @@ lines() { if [ -f $LOG ]; then typeset -i n=$(wc -l < $LOG); echo $n; else echo 
 # write a batch to the test channel and wait until the plugin has taken it (it polls every 0.5..1 s)
 run() {
   if [ -f $CMD ]; then echo "test channel busy ($CMD still there)"; exit 1; fi
-  print -r -- "$1" > $CMD.tmp && mv $CMD.tmp $CMD
+  case "$TX" in
+    '') print -r -- "$1" > $CMD.tmp ;;
+    0|4) print -r -- "tx $TX
+$1" > $CMD.tmp ;;
+    *) echo "TX must be 0 or 4"; exit 1 ;;
+  esac && mv $CMD.tmp $CMD
   typeset -i t=0
   while [ -f $CMD ]; do
     sleep 1; t=t+1
@@ -290,6 +297,6 @@ log)
   [ -f $LOG ] && grep 'CarPlayMenu: HUD' $LOG | tail -${2:-40}
   ;;
 *)
-  sed -n '2,54p' $0
+  sed -n '2,56p' $0
   ;;
 esac

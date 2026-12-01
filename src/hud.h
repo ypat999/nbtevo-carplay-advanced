@@ -152,9 +152,54 @@ void resetNativeBars() {
   __atomic_store_n(&g_nativePicture5Size, 0, __ATOMIC_RELEASE);
   __atomic_fetch_add(&g_nativeBarsEpoch, 1, __ATOMIC_RELEASE);
 }
-// the picture buffer's size (measureBox): the handle asked, its answer (w, h) and the answers / refusals counted
+// the picture buffer's size (measureBox): the handle asked, its answer (w, h) and the answers / refusals counted; g_askErr41 the
+// refusals with code 41 (1.5.2); g_askTx the transmission type field of the answer (the DSI message's first word)
 volatile u16 g_askH, g_askW, g_askHt;
-volatile int g_askOk, g_askErr;
+volatile int g_askOk, g_askErr, g_askErr41;
+volatile u32 g_askTx;
+// 1.5.2 (st1ng issue #41: MINI F56, NBT Evo ID6 HMI ID5_2111-540-2142A Build 28, factory digital cluster, no windscreen HUD,
+// HUDTerminal 82/00 at 0101): the DSI transmission type of our HUDTerminal calls (the word after the client id in send). Every car so
+// far took 0. That F56 refused every call sent with 0 with ErrorAck code 41 (the MOST error code "not available": a hud-probe's 128
+// ImageGetSize questions, "fkt c04 op 9 len 3: 00 05 41"), and nothing showed; with 4 for every call (the reporter's research build)
+// the CarPlay maneuvers and distances showed on its cluster (photos). 4 is the BMW navigation's own type (nbt-android-auto saw it on
+// a 6WB, where 0 works too; a MINI F60 with the same cluster got code 41 for every HUDTerminal call of NBT-AAD's 6WA driver, the
+// size question "00 05 41" included: Sq00ky/Supra-iDrive6-Android-Auto issue #176). So:
+//   * switch hud_tx "0" or "4" fixes it for every HUDTerminal call (the copies and the test channel too); "auto" or no file: automatic;
+//   * automatic: 0 at the start (or the 4 kept in hud_tx_found). The terminal drawn on refusing the size question with code 41
+//     (measureBox asks again with the other type) or 3 calls of ours with code 41 while taking none (txRule) -> the other type, at
+//     most twice a session (0 -> 4 -> 0). Only code 41 counts: the F54 refuses the 6WB size form with 05, a wrong handle is no reason;
+//   * a ResultAck to a call of ours (not ImageGetSize, which detectLayout also asks with both types) proves the type in use: a proven 4
+//     is kept in hud_tx_found for the next start, for mm-ipod's sender and for libcpprobe's clear; a proven 0 removes the file.
+//   * AudioMaster (the volume gesture) keeps 0.
+//   * 1.5.3 (ghackt/Carplay-advanced-installer issue #45, MINI F56 with the factory HUD, HMI ID5_2103-520-2051A Build 37, HUD-only:
+//     nothing in the HUD with 1.5.2): the rules above need the terminal to answer. A terminal that answers none of our calls with
+//     0, neither taking nor refusing one, while our calls are seen going out on MOST (they come back to every subscriber), never
+//     switched. Now that silence, judged on the session's first picture (3 s after it, with its summary line), is tried with 4 once
+//     (txSilence). Never from 4: the F56 of issue #41 drew with 4 and answered nothing. A terminal that answers 0 (the F54, every
+//     BMW so far) is never touched, nor one whose answers do not reach us at all (no echo either: no proof the calls went out).
+volatile u32 g_tx;               // the transmission type of our HUDTerminal calls
+volatile int g_txFixed;          // hud_tx decided: never switched
+volatile u32 g_txSwitches;       // automatic switches this session
+volatile u32 g_tx41, g_txTaken;  // our calls (not C04) on the terminal drawn on, with g_tx: refused with code 41, answered
+volatile u32 g_txOther;          // ... refused with another code (1.5.3: any answer counts against silence)
+volatile u32 g_echoes;           // our own calls seen coming back on MOST (1.5.3: proof that they went out)
+bool g_heard0;                   // 1.5.3: the size question with 0 was answered or refused (measureBox): the terminal answers 0
+volatile u32 g_txKept;           // the hud_tx_found the start read (4), else 0
+volatile u32 g_txAside;          // a test channel batch with another type (its answers are not counted for 10 s)
+bool g_txSaved;                  // the proven type was kept (or the kept file removed) for this type
+// the error code of a refusal: ErrorAck (op 9) [handle u16][code][info] ("00 05 41"); Error (op f), or a short ErrorAck, [code][info]
+u8 errCode(u8 op, const u8 *d, u32 n) {
+  return op == 9 && n >= 3 ? d[2] : n ? d[0] : 0;
+}
+const u8 kErrNotAvailable = 0x41;
+bool txAuto() {  // the type may still switch by itself
+  return !g_txFixed && g_txSwitches < 2;
+}
+// refusals with code 41 that the type may explain: the layout checks (refusedSwitch, planeRefused) wait for txRule, which runs
+// first in the worker
+bool txSuspect() {
+  return txAuto() && g_tx41 && !g_txTaken;
+}
 // the handles learnt from the navigation's set-up, per terminal (hudhandles.h): g_learnt[slot] is a complete map not yet used
 hudh::Learner g_learn[2];
 hudh::Map g_learntMap[2];
@@ -492,10 +537,14 @@ void onData(void *, void *is) {
         if (h == g_askH) {
           g_askW = w;
           g_askHt = ht;
+          g_askTx = rd32(p);
           g_askOk = 1;
         }
-      } else if (op == 0xF || op == 9)
+      } else if (op == 0xF || op == 9) {
         g_askErr++;
+        if (errCode(op, p + 32, an) == kErrNotAvailable && (op != 9 || an < 3 || (u16)(p[32] << 8 | p[33]) == g_askH))
+          g_askErr41++;
+      }
     }
     // 1.3.9: 82/02's answer for its picture buffer (askMirrorSize), for the copies' box
     if (fkt == 0xC04 && dst == g_self && src != g_self && g_mirror && inst != g_inst && op == kOpResultAck && (an == 6 || an == 7)) {
@@ -514,6 +563,20 @@ void onData(void *, void *is) {
     }
     dbgMsg(src == g_self ? "echo" : dst == g_self ? "in  " : "seen", src, dst, fkt, op, p, len);
     bool normal = varTag == 2 && !(varVal >= 4 && varVal <= 9);  // not the send status of a message of ours
+    // 1.5.2 (issue #41): the answers to our calls with the type in use (not C04: detectLayout asks it with both types; not while a
+    // test channel batch with another type is answered)
+    if (dst == g_self && src != g_self && inst == g_inst && fkt != 0xC04 && !(g_txAside && nowMs() - g_txAside < 10000)) {
+      if (op == kOpResultAck && normal)
+        g_txTaken++;
+      else if ((op == 0xF || op == 9) && errCode(op, p + 32, an) == kErrNotAvailable)
+        g_tx41++;
+      else if (op == 0xF || op == 9)
+        g_txOther++;
+    }
+    // 1.5.3: a call of ours coming back (the head unit's address as the source, our call's function and bytes, no send status): it
+    // went out on the terminal drawn on
+    if (op <= 8 && normal && src != g_self && dst != g_self && inst == g_inst && fkt != 0xC04 && isOurs(fkt, p + 32, an))
+      g_echoes++;
     bool drawing = (fkt >= 0x200 && fkt <= 0x22B) || (fkt >= 0xC03 && fkt <= 0xC09);
     u32 dn = rd32(p + 28);
     const u8 *dd = p + 32;
@@ -637,7 +700,41 @@ u32 g_nHide;
 // made the comma a space ("1 5 km", car-reported on an F31). The distance's comma goes as a point ("1.5"), as the plugin's own
 // metres fallback writes it; with hud_comma it goes as it is. Commas in the street stay spaces.
 bool g_comma;
-u32 g_drawTx;  // hud_tx: the drawing calls' DSI transmission type (0 or 4; see call())
+// 1.5.2 (issue #41, see g_tx above): switch hud_tx "0" / "4" (fixed) or "auto"; automatic: the 4 kept in hud_tx_found, else 0. Also read
+// by libcpprobe's clear (probe.cpp), so it draws with the type the sender used.
+const char *const kTxFound = HUD_SWITCHES "hud_tx_found";
+void readWord(const char *name, char *w, u32 cap);
+void readTx() {
+  char w[8];
+  readWord("hud_tx", w, sizeof w);
+  g_txFixed = 0;
+  g_tx = 0;
+  g_txKept = 0;
+  if ((w[0] == '0' || w[0] == '4') && !w[1]) {
+    g_txFixed = 1;
+    g_tx = (u32)(w[0] - '0');
+    logf1("CarPlayMenu: HUD: transmission type %u (switch hud_tx)", g_tx);
+    return;
+  }
+  if (w[0] && !wordIs(w, "auto") && g_log)
+    g_log("CarPlayMenu: HUD: hud_tx: only 0, 4 or auto are known, ignored (automatic)");
+  u32 k = 0;
+  int fd = open(kTxFound, 0);
+  if (fd >= 0) {
+    char t[8];
+    long n = read(fd, t, sizeof t - 1);
+    close(fd);
+    if (n > 0 && t[0] == '4')
+      k = 4;
+  }
+  if (k == 4) {
+    g_tx = 4;
+    g_txKept = 4;
+  }
+  if (g_log)
+    g_log(k == 4 ? "CarPlayMenu: HUD: transmission type 4 (automatic, kept in hud_tx_found: this terminal took 4 before)"
+                 : "CarPlayMenu: HUD: transmission type 0 (automatic: 4 if the terminal refuses 0 with code 41; hud_tx fixes it)");
+}
 // hud_colour_day: the effect colour while the HMI's CarPlay night mode says day (g_night 0). The F54's palette differs by day: its
 // colour 5, orange at night, is green by day (car-reported 2026-11-18); which index is orange by day is not measured yet
 // (hud_probe.sh colours in daylight). Without the file the effect colour is the same day and night.
@@ -922,10 +1019,7 @@ void chooseBox() {
       g_hide[g_nHide++] = (u16)hv[i];
   if (g_nHide)
     logf1("CarPlayMenu: HUD: hud_hide: %u handle(s) made invisible on every picture", g_nHide);
-  u32 tx = 0;
-  g_drawTx = readSwitch("hud_tx", &tx, 0) && tx == 4 ? 4 : 0;
-  if (g_drawTx && g_log)
-    g_log("CarPlayMenu: HUD: drawing calls with transmission type 4 (switch hud_tx)");
+  readTx();
   g_comma = readSwitch("hud_comma", 0, 0);
   if (g_comma && g_log)
     g_log("CarPlayMenu: HUD: the distance's decimal comma sent as it is (switch hud_comma)");
@@ -1107,14 +1201,14 @@ u16 mirrorHost() {
 }
 // Every drawing call goes to the terminal drawn on and, while g_mirror, to the other one with its handles: all of them start with a
 // handle, SwitchVisibility (20E) with two. Not the size question (C04): its answer steers this terminal only. primary: only here.
-// hud_tx (issue #41): the DSI transmission type of the drawing calls. 0 (the default) as before; 4 as the BMW navigation's own calls (a MINI
-// F56 with a 6WB-only cluster drew only with 4). tx = kTxSwitch: take the switch; an explicit 0 or 4 (the size questions) stays.
+// hud_tx (issue #41): the DSI transmission type of the drawing calls, g_tx (0 at the start, or the 4 kept in hud_tx_found; the
+// automatic rules switch it, see g_tx above). tx = kTxSwitch: take g_tx; an explicit 0 or 4 (the size questions) stays.
 const u32 kTxSwitch = ~0u;
 bool call(u16 fkt, const u8 *d, u32 n, bool primary = false, u32 tx = kTxSwitch) {
   if (!g_registered || !g_host)
     return false;
   if (tx == kTxSwitch)
-    tx = g_drawTx;
+    tx = g_tx;
   dbgOut(fkt, d, n);
   noteSent(fkt, d, n);
   bool ok = send(g_host, kFBlock, g_inst, fkt, kOpStartResultAck, d, n, tx);
@@ -1878,7 +1972,7 @@ void runCmds() {
   g_dbg = 0;  // log this batch and the cluster's answers, even after the first 600 lines and without debug_log
   u32 pt = nowMs();
   g_probeMs = pt ? pt : 1;
-  u32 ran = 0, tx = g_drawTx;
+  u32 ran = 0, tx = g_tx;
   u8 inst = 0;  // "@2": the following calls go to 82/02
   static u8 d[kCmdData];
   for (char *l = b; *l;) {
@@ -1897,6 +1991,10 @@ void runCmds() {
       g_probeMs = nowMs() | 1;
     } else if (startsWith(l, "tx ")) {
       tx = decNum(l + 3) == 4 ? 4 : 0;
+      if (tx != g_tx) {  // 1.5.2: the answers to this batch are not counted for the type in use (10 s)
+        u32 t = nowMs();
+        g_txAside = t ? t : 1;
+      }
     } else if (startsWith(l, "msg ")) {
       char *q = l + 4;
       u8 fb = (u8)hexNum(q), mi = (u8)hexNum(q);
@@ -2278,7 +2376,7 @@ bool layoutRetry(u32 now) {
 // The 6WA profile guessed and the cluster refusing the picture calls on its handles while taking none: they are no instances
 // there, so it is taken for a 6WB (1.3.2; a BMW 6WB that answered no size stayed dark with the 6WA handles, 2026-11-15). Once.
 bool refusedSwitch() {
-  if (!g_layoutGuess || g_6wb || g_mapKnown || g_picTaken || g_picRefused < 3)
+  if (!g_layoutGuess || g_6wb || g_mapKnown || g_picTaken || g_picRefused < 3 || txSuspect())
     return false;
   g_layoutGuess = 0;
   logf1("CarPlayMenu: HUD: the cluster refused %u picture calls on the 6WA handles and took none: the 6WB layout", g_picRefused);
@@ -2321,24 +2419,122 @@ void fitBox(u32 w, u32 h) {
   snprintf(m, sizeof m, "fitted to the picture buffer, %u x %u", w, h);
   logBox(m);
 }
-// ImageGetSize on the picture buffer, in the F54's form [handle] and the 6WB's [handle][01] (a cluster refuses the form it does not
-// take); 2 s for an answer. A switch's box and the 6WB plane stay as they are.
-void measureBox() {
-  g_measureDue = false;
+// ---- 1.5.2 (issue #41): the transmission type (g_tx, above) ----
+// the other type from now: the counts start again for it, and the next picture gets its own summary line
+void txSwitch(const char *why) {
+  u32 from = g_tx;
+  g_tx = from ? 0 : 4;
+  g_txSwitches++;
+  g_tx41 = g_txTaken = g_txOther = g_echoes = 0;
+  g_txSaved = false;
+  g_picTaken = g_picRefused = 0;
+  g_firstDone = false;
+  g_firstMs = 0;
+  char m[260];
+  snprintf(m, sizeof m,
+           "CarPlayMenu: HUD: transmission type %u instead of %u on HUDTerminal 82/%02x (%s; the switch hud_tx %u keeps %u)", g_tx,
+           from, g_inst, why, from, from);
+  if (g_log)
+    g_log(m);
+}
+// the worker's check: 3 calls of ours refused with code 41 and none taken with the type in use -> the other one. true = switched
+bool g_boxAnswered;  // measureBox had an answer this session
+bool txRule() {
+  if (!txAuto() || g_txTaken || g_tx41 < 3)
+    return false;
+  char why[120];
+  snprintf(why, sizeof why, "it refused %u calls with code 41, not available, and took none", g_tx41);
+  txSwitch(why);
+  if (!g_boxAnswered)
+    g_measureDue = true;  // the size question again, with the new type
+  return true;
+}
+// 1.5.3 (issue #45, see g_tx): the worker's check after the first picture's summary: with 0, not one answer from the terminal drawn
+// on (taken or refused, any code) while at least kSilentEchoes of our calls were seen going out -> 4, once (never from 4, never a
+// second switch). true = switched.
+const u32 kSilentEchoes = 4;
+bool txSilence() {
+  if (!txAuto() || g_tx != 0 || g_txSwitches || !g_firstDone || g_txTaken || g_tx41 || g_txOther || g_picTaken || g_picRefused ||
+      g_heard0)
+    return false;
+  if (g_echoes < kSilentEchoes)
+    return false;
+  char why[140];
+  snprintf(why, sizeof why, "it answered none of our calls, %u of which were seen going out on MOST", g_echoes);
+  txSwitch(why);
+  if (!g_boxAnswered)
+    g_measureDue = true;  // the size question again, with the new type
+  return true;
+}
+// the worker's step: a type that the terminal took is kept for the next start (4), or the kept 4 removed (0). Once per type.
+void txKeep() {
+  if (g_txFixed || !g_txTaken || g_txSaved)
+    return;
+  g_txSaved = true;
+  if (g_tx == 4 && g_txKept != 4) {
+    int fd = open(kTxFound, 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0644);
+    if (fd >= 0) {
+      write(fd, "4\n", 2);
+      close(fd);
+      g_txKept = 4;
+    }
+    if (g_log)
+      g_log(fd >= 0 ? "CarPlayMenu: HUD: the terminal takes transmission type 4: kept in hud_tx_found for the next start"
+                    : "CarPlayMenu: HUD: the terminal takes transmission type 4 (hud_tx_found not written)");
+  } else if (g_tx == 0 && g_txKept == 4) {
+    unlink(kTxFound);
+    g_txKept = 0;
+    if (g_log)
+      g_log("CarPlayMenu: HUD: the terminal takes transmission type 0: hud_tx_found removed");
+  }
+}
+// ImageGetSize on the picture buffer with transmission type tx, in both forms, ticks x 50 ms for an answer (or two refusals)
+void askBox(u32 tx, int ticks) {
   g_askH = hBufA;
   g_askOk = 0;
   g_askErr = 0;
+  g_askErr41 = 0;
+  g_askTx = 0;
   const u8 f1[] = { (u8)(hBufA >> 8), (u8)hBufA }, f2[] = { (u8)(hBufA >> 8), (u8)hBufA, 1 };
-  call(0xC04, f1, 2);
-  call(0xC04, f2, 3);
-  for (int i = 0; i < 40 && !g_askOk && g_askErr < 2; i++)
+  call(0xC04, f1, 2, false, tx);
+  call(0xC04, f2, 3, false, tx);
+  for (int i = 0; i < ticks && !g_askOk && g_askErr < 2; i++)
     usleep(50000);
+}
+// ImageGetSize on the picture buffer, in the F54's form [handle] and the 6WB's [handle][01] (a cluster refuses the form it does not
+// take); 2 s for an answer. A switch's box and the 6WB plane stay as they are.
+// 1.5.2 (issue #41): refused with code 41 and no answer, automatic: asked again with the other transmission type (3 s, in case the
+// answers to 4 come late). An answer there, or anything but code 41 again (the reporter's build had no answer with 4 and still
+// drew with it), switches to that type; code 41 again keeps the type in use.
+void measureBox() {
+  g_measureDue = false;
+  askBox(g_tx, 40);
+  if (g_tx == 0 && (g_askOk || g_askErr))
+    g_heard0 = true;
+  if (!g_askOk && g_askErr41 && txAuto()) {
+    u32 other = g_tx ? 0 : 4;
+    logf1("CarPlayMenu: HUD: the picture buffer %u's size was refused with code 41 (not available) with transmission type %u: "
+          "asked with %u",
+          hBufA, g_tx, other);
+    askBox(other, 60);
+    if (g_askOk && g_askTx && g_askTx != other)
+      g_askOk = 0;  // an answer that says it is for the other type (a late one): not this one's
+    if (g_askOk)
+      txSwitch("the picture buffer's size was refused with code 41 and answered with the other type");
+    else if (g_askErr41)
+      logf1("CarPlayMenu: HUD: refused with code 41 with transmission type %u too: type %u stays", other, g_tx);
+    else
+      txSwitch(g_askErr ? "the picture buffer's size was refused with code 41, and with the other type with another code"
+                        : "the picture buffer's size was refused with code 41, and the other type had no answer (the picture's "
+                          "answers decide)");
+  }
   if (!g_askOk) {
     logf1(g_askErr ? "CarPlayMenu: HUD: the picture buffer %u's size was refused: the box stays (hud_box sets one)"
                    : "CarPlayMenu: HUD: no answer for the picture buffer %u's size: the box stays (hud_box sets one)",
           hBufA);
     return;
   }
+  g_boxAnswered = true;
   logf1("CarPlayMenu: HUD: picture buffer %u is %u x %u", hBufA, g_askW, g_askHt);
   if (g_boxFixed || g_6wb)
     return;
@@ -2443,8 +2639,10 @@ void *worker(void *) {
       g_mirrorAsked = true;
       askMirrorSize();
     }
-    if (layoutRetry(nowMs()) || refusedSwitch())
+    // 1.5.2 (issue #41): the transmission type first (a terminal refusing it with code 41 refuses everything, on any handles)
+    if (txRule() || txSilence() || layoutRetry(nowMs()) || refusedSwitch())
       redrawSoon();
+    txKeep();
     if (g_textRedo) {  // a wide text refused (1.3.9): the texts again in the next coding
       g_textRedo = 0;
       redrawSoon();
@@ -2454,11 +2652,13 @@ void *worker(void *) {
     if (g_firstMs && nowMs() - g_firstMs > 3000) {  // the first picture's answers (1.3.2): whether the cluster takes our calls
       g_firstMs = 0;
       g_firstDone = true;
-      char m[220];
-      snprintf(m, sizeof m,
-               "CarPlayMenu: HUD: first picture on 82/%02x, layout %s, handles frame %u picture %u/%u: %u calls sent, %u answered, "
-               "picture calls taken %u, refused %u",
-               g_inst, g_6wb ? "6WB" : "6WA", hFrame, hBufA, hBufB, g_sent, g_answers, g_picTaken, g_picRefused);
+      char m[260];
+      snprintf(
+          m, sizeof m,
+          "CarPlayMenu: HUD: first picture on 82/%02x, transmission type %u, layout %s, handles frame %u picture %u/%u: %u calls "
+          "sent, %u answered, picture calls taken %u, refused %u (code 41: %u), seen going out %u, copies %d",
+          g_inst, g_tx, g_6wb ? "6WB" : "6WA", hFrame, hBufA, hBufB, g_sent, g_answers, g_picTaken, g_picRefused, g_tx41, g_echoes,
+          g_mirror && mirrorHost() ? 1 : 0);
       if (g_log)
         g_log(m);
     }

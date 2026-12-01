@@ -384,6 +384,7 @@ ASSUME_YES=0
 RESTART=0
 KEEP_CONFIG=0
 CLUSTER_FORCE=
+HUD_TX_FORCE=
 LOG=
 BACKUP=
 LOCKED=0
@@ -489,6 +490,10 @@ Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [
   --cluster most|kombi|both
                         Where CarPlay directions go, instead of what the probe finds: most = the MOST HUDTerminal (F-series),
                         kombi = the Ethernet KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal)
+  --hud-tx 0|4|auto     The DSI transmission type of the HUD's drawing calls (issue #41: a MINI F56 with a factory 6WB cluster
+                        drew only with 4, the type the BMW navigation itself uses; every other car so far takes 0). auto, the
+                        default, writes no switch: 0, and 4 once the terminal refuses 0 with code 41; the type it takes is kept
+                        in hud_tx_found for the next start
   --help                Show this help
 
 check (from a computer, read only: nothing is uploaded, written or restarted on the head unit) reports what decides full-screen
@@ -543,6 +548,10 @@ parse_args() {
         --cluster)
             [ "$#" -ge 2 ] || die '--cluster needs most, kombi or both.'
             case "$2" in most|kombi|both) CLUSTER_FORCE=$2 ;; *) die "--cluster needs most, kombi or both, not '$2'." ;; esac
+            shift ;;
+        --hud-tx)
+            [ "$#" -ge 2 ] || die '--hud-tx needs 0, 4 or auto.'
+            case "$2" in 0|4|auto) HUD_TX_FORCE=$2 ;; *) die "--hud-tx needs 0, 4 or auto, not '$2'." ;; esac
             shift ;;
         --help|-h) usage; exit 0 ;;
         *) die "Unknown argument: $1" ;;
@@ -1403,7 +1412,7 @@ hud_probe() {
     say "CarPlay Advanced Settings installer $VERSION; hud-probe"
     say "HMI: ${hmi_build:-unknown}"
     say "Plugin: $(if [ -d "$PLUGIN" ]; then echo "installed$([ -f "$PLUGIN/hud_only" ] && echo ' (HUD-only menu: the drawing runs in mm-ipod, during a CarPlay connection)')"; else echo 'not installed'; fi)"
-    for f in hud_guidance hud_debug hud_car hud_layout hud_inst hud_box hud_box_6wa hud_hide hud_text_handles hud_comma hud_colour_day \
+    for f in hud_guidance hud_debug hud_car hud_layout hud_inst hud_tx hud_tx_found hud_box hud_box_6wa hud_hide hud_text_handles hud_comma hud_colour_day \
         hud_handles hud_handles_2 cluster; do
         if [ -f "$SETTINGS/$f" ]; then say "  switch $f: on$(v=; read -r v < "$SETTINGS/$f" 2>/dev/null; [ -n "$v" ] && echo " ($v)")"; else say "  switch $f: off"; fi
     done
@@ -1413,7 +1422,8 @@ hud_probe() {
     [ -f "$HP_LOG" ] || { say "No plugin log ($HP_LOG): the plugin has not started since the last boot."; return 1; }
     say '--- what the plugin found at its start (MOST client, registry, handles from the set-up, layout, picture box) ---'
     grep -e 'HUD: MOST' -e 'HUD: car type' -e 'HUD: registry' -e 'HUDTerminal 82' -e 'HUD: layout probe' -e 'HUD: cluster layout' -e 'HUD: picture' \
-        -e 'HUD: handles' -e 'HUD: copies' -e 'HUD: other client' -e 'HUD: texts on' -e 'HUD: day' -e 'HUD: night' "$HP_LOG" | sed -n 1,40p
+        -e 'HUD: handles' -e 'HUD: copies' -e 'HUD: other client' -e 'HUD: texts on' -e 'HUD: transmission' -e 'HUD: the terminal takes' \
+        -e 'HUD: first picture' -e 'HUD: day' -e 'HUD: night' "$HP_LOG" | sed -n 1,40p
     [ ! -f "$HP_CMD" ] || { say "The test channel is busy ($HP_CMD); try again in a minute."; return 1; }
     hp_start=$(count_lines "$HP_LOG")
     # 1. "HUD debug log" switched on (off and on again if it was on): the plugin logs its terminals and handles, then every message
@@ -1422,7 +1432,9 @@ hud_probe() {
     if [ "$HP_WAS" -eq 1 ]; then rm -f "$HP_DBG"; sleep "$HUD_PROBE_WAIT"; fi
     echo 1 > "$HP_DBG" || { say "Cannot write $HP_DBG."; return 1; }
     sleep "$HUD_PROBE_WAIT"
-    # 2. the surfaces: ImageGetSize (C04, it only reads) for 0x01..0x40, the F54 form [h] and the 6WB form [h][01]
+    # 2. the surfaces: ImageGetSize (C04, it only reads) for 0x01..0x40, the F54 form [h] and the 6WB form [h][01]; once with the DSI
+    #    transmission type 0, then once with 4 (1.5.2, issue #41: a MINI F56 refused every call sent with 0 with code 41 and drew
+    #    what came with 4). A plugin before the tx support skips the "tx" line (both batches then go with 0).
     hp_batch=
     hp_i=1
     while [ "$hp_i" -le 64 ]; do
@@ -1432,12 +1444,26 @@ c04 00${hp_h}01
 "
         hp_i=$((hp_i + 1))
     done
-    echo "$hp_batch" > "$HP_CMD.tmp" && mv "$HP_CMD.tmp" "$HP_CMD"
-    hp_t=0
-    while [ -f "$HP_CMD" ] && [ "$hp_t" -lt "$HUD_PROBE_WAIT" ]; do sleep 1; hp_t=$((hp_t + 1)); done
-    hp_taken=1
-    if [ -f "$HP_CMD" ]; then rm -f "$HP_CMD"; hp_taken=0; fi
-    sleep "$HUD_PROBE_WAIT"
+    hp_taken=1                                       # the first batch (type 0) was taken
+    hp_taken4=0                                      # the second (type 4)
+    hp_mid=                                          # the log's length before the second batch
+    for hp_tx in 0 4; do
+        if [ "$hp_tx" = 4 ]; then
+            [ "$hp_taken" -eq 1 ] || break
+            hp_mid=$(count_lines "$HP_LOG")
+        fi
+        echo "tx $hp_tx
+$hp_batch" > "$HP_CMD.tmp" && mv "$HP_CMD.tmp" "$HP_CMD"
+        hp_t=0
+        while [ -f "$HP_CMD" ] && [ "$hp_t" -lt "$HUD_PROBE_WAIT" ]; do sleep 1; hp_t=$((hp_t + 1)); done
+        if [ -f "$HP_CMD" ]; then
+            rm -f "$HP_CMD"
+            [ "$hp_tx" = 4 ] || hp_taken=0
+        else
+            [ "$hp_tx" = 0 ] || hp_taken4=1
+        fi
+        sleep "$HUD_PROBE_WAIT"
+    done
     [ "$HP_WAS" -eq 1 ] || rm -f "$HP_DBG"
     sed -n "$((hp_start + 1)),\$p" "$HP_LOG" > "$SHMEM/carplaymenu-hudprobe.txt" 2>/dev/null || :
     HP_OUT=$SHMEM/carplaymenu-hudprobe.txt
@@ -1447,22 +1473,47 @@ c04 00${hp_h}01
         say "The plugin's HUD did not take the test channel: is \"CarPlay directions in HUD\" on and the HMI running (HUD-only menu:"
         say 'a CarPlay connection running)? Nothing was asked.'
     fi
+    if [ "$hp_taken" -eq 1 ] && [ "$hp_taken4" -eq 0 ]; then
+        say 'The second batch (transmission type 4) was not taken: only type 0 was asked.'
+    fi
     say '--- surfaces (ImageGetSize: handle = width x height; 0 x 0 and refusals left out) ---'
-    hp_n=0
+    # the lines before hp_split are the answers to type 0, the rest to type 4
+    hp_split=999999
+    [ -z "$hp_mid" ] || hp_split=$((hp_mid - hp_start))
+    hp_ln=0
+    hp_n0=0; hp_n4=0; hp_r0=0; hp_r4=0; hp_c0=0; hp_c4=0
     while read -r hp_l; do
-        case "$hp_l" in *"fkt c04 op d "*) ;; *) continue ;; esac
+        hp_ln=$((hp_ln + 1))
+        hp_ty=0
+        [ "$hp_ln" -le "$hp_split" ] || hp_ty=4
+        case "$hp_l" in
+            *"fkt c04 op d "*) ;;
+            *"fkt c04 op 9 "*|*"fkt c04 op f "*)       # a refusal: ErrorAck [handle][code], Error [code]
+                set -- ${hp_l##*: }
+                case "$hp_l" in *" op 9 "*) hp_code=${3:-$1} ;; *) hp_code=$1 ;; esac
+                if [ "$hp_ty" = 0 ]; then hp_r0=$((hp_r0 + 1)); [ "$hp_code" != 41 ] || hp_c0=$((hp_c0 + 1))
+                else hp_r4=$((hp_r4 + 1)); [ "$hp_code" != 41 ] || hp_c4=$((hp_c4 + 1)); fi
+                continue ;;
+            *) continue ;;
+        esac
         set -- ${hp_l##*: }
         if [ "$#" -ge 7 ]; then hp_w=$(hexnum "$4$5"); hp_ht=$(hexnum "$6$7"); hp_form=6WB
         elif [ "$#" -ge 6 ]; then hp_w=$(hexnum "$3$4"); hp_ht=$(hexnum "$5$6"); hp_form=F54
         else continue; fi
         [ "$hp_w" -gt 0 ] && [ "$hp_ht" -gt 0 ] || continue
-        say "  0x$1$2: $hp_w x $hp_ht ($hp_form form)"
-        hp_n=$((hp_n + 1))
+        if [ "$hp_ty" = 0 ]; then say "  0x$1$2: $hp_w x $hp_ht ($hp_form form)"; hp_n0=$((hp_n0 + 1))
+        else say "  0x$1$2: $hp_w x $hp_ht ($hp_form form, transmission type 4)"; hp_n4=$((hp_n4 + 1)); fi
     done < "$HP_OUT"
-    [ "$hp_n" -gt 0 ] || say '  none answered with a size'
+    [ "$((hp_n0 + hp_n4))" -gt 0 ] || say '  none answered with a size'
+    say "  transmission type 0: $hp_n0 answered with a size, $hp_r0 refused (code 41, not available: $hp_c0)"
+    [ "$hp_taken4" -eq 0 ] || say "  transmission type 4: $hp_n4 answered with a size, $hp_r4 refused (code 41, not available: $hp_c4)"
+    if [ "$hp_taken4" -eq 1 ] && [ "$hp_c0" -gt 0 ] && [ "$hp_n0" -eq 0 ] && [ "$hp_c4" -eq 0 ]; then
+        say '  The terminal refuses transmission type 0 with code 41 and not 4 (issue #41): the HUD switches to 4 by itself and keeps'
+        say '  it in hud_tx_found; install with --hud-tx 4 to fix it.'
+    fi
     say "--- the navigation's set-up seen during the probe (CreateInstance 200 / FrameAddItem 22b answers) ---"
     grep -e 'fkt 200 op d' -e 'fkt 22b op d' "$HP_OUT" | sed -n 1,40p
-    say '--- errors from the terminal during the probe (op 9 / f: [code][parameter]) ---'
+    say '--- errors from the terminal during the probe (op 9: [handle][code], op f: [code][parameter]) ---'
     grep -e ' op 9 ' -e ' op f ' "$HP_OUT" | grep -v 'fkt c04' | sed -n 1,20p
     say "--- (all $(count_lines "$HP_OUT") log lines of the probe are in $HP_OUT on the head unit) ---"
     say 'SUCCESS: hud-probe completed.'
@@ -1579,6 +1630,8 @@ if [ "$ACTION" = status ]; then
     say "$CARPLAY_INI: $(link_state "$CARPLAY_INI")"
     if [ -f "$PLUGIN/libcpprobe.so" ]; then cluster_say "$(cluster_probe "$PLUGIN/libcpprobe.so")"; fi
     if [ -f "$SETTINGS/cluster" ]; then say "CarPlay directions (recorded at install): $(cat "$SETTINGS/cluster")"; fi
+    if [ -f "$SETTINGS/hud_tx" ]; then say "HUDTerminal transmission type: $(cat "$SETTINGS/hud_tx") (switch hud_tx)"
+    elif [ -f "$SETTINGS/hud_tx_found" ]; then say "HUDTerminal transmission type: automatic, $(cat "$SETTINGS/hud_tx_found") found by the HUD (hud_tx_found)"; fi
     for p in HmiMain3D Connectivity mm-ipod; do
         pids=$(pids_of "$p") || exit 1
         say "$p PID(s): $(echo ${pids:-none})"
@@ -1785,6 +1838,10 @@ else
     if [ -d "$PLUGIN" ]; then say "  remove $PLUGIN (moved to the backup)"; fi
     if [ "$HOOKS" -eq 1 ]; then say "  $START_SCREEN: remove the boot-hook line"; fi
     say '  remove the plugin path-manager links (only links, never a file), so the originals are used again'
+case "$HUD_TX_FORCE" in
+    0|4) say "  write $SETTINGS/hud_tx: HUDTerminal transmission type $HUD_TX_FORCE (--hud-tx)" ;;
+    auto) say "  remove $SETTINGS/hud_tx: HUDTerminal transmission type automatic (--hud-tx auto)" ;;
+esac
 fi
 if exists "$NBT_AAD_PLUGIN"; then say "Note: NBT-AAD is installed too ($NBT_AAD_PLUGIN); this script does not touch it."; fi
 CLUSTER_KIND=
@@ -2176,6 +2233,13 @@ if [ "$ACTION" = install ]; then
     say 'Links for the switched-on options made with the new boot.sh.'
     { make_dirs "$SETTINGS" && echo "$CLUSTER_KIND" > "$SETTINGS/cluster"; } \
         || say "Note: $SETTINGS/cluster not written: the menu plugin draws on MOST (as with most)."
+    # issue #41: --hud-tx writes the switch hud_tx (0 / 4), or removes it (auto); without it the switch stays as it is
+    case "$HUD_TX_FORCE" in
+        0|4) if { make_dirs "$SETTINGS" && echo "$HUD_TX_FORCE" > "$SETTINGS/hud_tx"; }; then
+                 say "HUDTerminal transmission type $HUD_TX_FORCE (--hud-tx): $SETTINGS/hud_tx, read when the HUD starts."
+             else say "Note: $SETTINGS/hud_tx not written: the HUD chooses the transmission type itself."; fi ;;
+        auto) rm -f "$SETTINGS/hud_tx"; say 'HUDTerminal transmission type automatic (--hud-tx auto): no hud_tx switch.' ;;
+    esac
 
 fi
 say "SUCCESS: $ACTION completed. Previous files: $BACKUP ; system originals: $ORIG"

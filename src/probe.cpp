@@ -126,6 +126,7 @@ void clearMost(const char *pid) {
     return;
   hud::g_log = logLine;
   hud::readInst();  // the terminals and handles the sender drew with
+  hud::readTx();    // and its transmission type (hud_tx, or the kept hud_tx_found; issue #41)
   hud::loadKept();
   char m[160];
   bool ok = false;
