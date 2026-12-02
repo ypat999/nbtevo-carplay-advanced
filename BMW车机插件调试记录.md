@@ -440,7 +440,7 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 
 **可借鉴（按价值排序）**：
 
-1. **读数据机制：总仓库已全部实现且更完整——2026-12-02 核对，此前"订阅声明不到位"假设作废**。机制对照：entrynav2 shim 改写外发 `0x1D01` ↔ 本仓库 `patch_ident`（`src/rghook.c:281`，param 6 加 `0x5200/0x5203`、param 7 加 `0x5201/0x5202/0x5204`）；`0x001E` 组件声明 ↔ `rg_component`（`src/rghook.c:265`）；0x1D02 后延迟 500ms ×3 发 `0x5200` ↔ `inject_start`（`src/rghook.c:912`；车上 6wb 版在 `third_party/bmw-evo-id6-carplay-advanced-6wb/src/rghook.c:1138`，触发条件 0x1D02+0xAA05，见 6wb `AGENTS.md:431-434`）；hud_bridge 解析 ↔ `on_rg_locked`（`src/rghook.c:744`，128 maneuver 槽 + 48 车道组，已解析 0x5202 岔路角度 `jtype/nang/exit_angle`）。**高德真相**：4.9 抓包里 param 19 = `0x0013 SourceName`、param 20 = `0x0014 SourceSupportsRGD`——高德主动声明"不支持 RGD"，按 iAP2 语义此后不会发 0x5202/路名/距离；能收到 0x5201 即证明订阅链路是活的，责任在 App 侧（与 tangshijiao 结论一致）。**剩余 accessory 侧实验**：① 收到 `SupportsRGD=0` 的 `0x5201` 时**补发 `0x5200`**（entrynav2 为会话后延迟 500ms ×3 重试，entrynav2 `src/carplay_shim.c:167-177`；本仓库只在会话建立时发一次）；② 能力声明值对齐 entrynav2（字符串 64/64/64/128、maneuver 容量 10，本仓库为 0x100/6，`src/rghook.c:271-277`）。均半天级改动，一次上车可证真伪。
+1. **读数据机制：总仓库已全部实现且更完整——2026-12-02 核对，此前"订阅声明不到位"假设作废**。机制对照：entrynav2 shim 改写外发 `0x1D01` ↔ 本仓库 `patch_ident`（`src/rghook.c:281`，param 6 加 `0x5200/0x5203`、param 7 加 `0x5201/0x5202/0x5204`）；`0x001E` 组件声明 ↔ `rg_component`（`src/rghook.c:265`）；0x1D02 后延迟 500ms ×3 发 `0x5200` ↔ `inject_start`（`src/rghook.c:912`；车上 6wb 版在 `third_party/bmw-evo-id6-carplay-advanced-6wb/src/rghook.c:1138`，触发条件 0x1D02+0xAA05，见 6wb `AGENTS.md:431-434`）；hud_bridge 解析 ↔ `on_rg_locked`（`src/rghook.c:744`，128 maneuver 槽 + 48 车道组，已解析 0x5202 岔路角度 `jtype/nang/exit_angle`）。**高德真相**：4.9 抓包里 param 19 = `0x0013 SourceName`、param 20 = `0x0014 SourceSupportsRGD`——高德主动声明"不支持 RGD"，按 iAP2 语义此后不会发 0x5202/路名/距离；能收到 0x5201 即证明订阅链路是活的，责任在 App 侧（与 tangshijiao 结论一致）。**剩余 accessory 侧实验**：① 收到 `SupportsRGD=0` 的 `0x5201` 时**补发 `0x5200`**（entrynav2 为会话后延迟 500ms ×3 重试，entrynav2 `src/carplay_shim.c:167-177`；本仓库只在会话建立时发一次）；② 能力声明值对齐 entrynav2（字符串 64/64/64/128、maneuver 容量 10，本仓库为 0x100/6，`src/rghook.c:271-277`）。均半天级改动，一次上车可证真伪（2026-12-02 已实现为 `rg_exp` 1/2/4/64 与自动抓包，见 4.13，直接上车）。
 2. **中文编码独立印证**：`0x00 + UTF-16BE + 0x0000` 结尾、纯 ASCII 才用 `0x01`（与 issue #32 的"编码字节写 0"一致）；另可抄 `sanitize_street_text()`：过滤非 BMP Emoji、截断 24 字、空路名增量不覆盖缓存。
 3. **0x021E 硬件圆弧**：`ImageAddCircle (0x021E)`（1=full / 2=fill / 3=arc，0.1° 精度、3 点钟逆时针）用于箭头圆角、环岛、S 弯、终点圆标；0x021D 多边形本车已被 6wb fork 验证，**0x021E 在 NBT Evo 未验证**，值得用 hud-probe 试一次。柱状距离条也可用多边形矩形按距离缩放实现，不必走 0xC05 位图。
 4. **原厂让权机制（对应 4.1 冲突层）**：监听 `0x0200/0x0204/0x0205 (IsVisible)` 主动检测原厂抢占并让权；HUD Error 后暂停 5 秒；静止画面 12 秒保活；重算路 2.5 秒防抖——比"原厂绘制压制、停 5 秒恢复"的被动体验更有章法。
@@ -471,7 +471,50 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 | `tools/hud_probe.sh` | `TX=0|4` 环境变量（向测试通道写 `tx` 行） |
 | `carplay-advanced.sh` | `--hud-tx 0|4|auto`；probe 改 tx 0/4 双批次 + 分组统计（各类型应答/拒答/41 计数，检测到"0 全拒 41、4 正常"时提示 `--hud-tx 4`）；status 显示 hud_tx_found |
 
-**验证状态**：安装器 `bash -n` ✓；cpm/probe/rghud `gcc -fsyntax-only` ✓（仅 64 位 gcc 指针宽度误报，armv7 clang 无此问题）；**armv7 clang 完整构建未做**（WSL 无 clang/ld.lld，`sudo apt` 需密码装不了）。
+**验证状态**：安装器 `bash -n` ✓；cpm/probe/rghud `gcc -fsyntax-only` ✓（仅 64 位 gcc 指针宽度误报，armv7 clang 无此问题）；**armv7 clang 完整构建未做**（WSL 无 clang/ld.lld，`sudo apt` 需密码装不了）。2026-12-02 晚已用 zig 的 clang/ld.lld 打通 ARMv7 构建（见 4.13 的 `tools/amap/build.sh`，主仓库与 6wb fork 均可编译），本条“未构建”仅指 2.0.0 正式包尚未产出、尚未装车。
+
+### 4.13 高德 RGD 取证工具（2026-12-02，已完成，待上车）
+
+目标只有一件事：**确认高德会不会下发 iAP2 引导数据**（0x5201 路名/机动、0x5202 动作、0x5204 车道），暂时不管渲染。取证通道不变：mm-ipod 内的 `librghook`（read/write hook）→ 解码 0x52xx；与 entrynav2 的 Cinemo 符号 hook + vMOST 方案无关。
+
+**新增能力（`src/rghook.c`，6wb fork 同文件已同步但未提交——子模块指向上游，无法推送）**：
+
+| 开关 | 作用 |
+|---|---|
+| `rg_capture`（文件开关） | 把 `0x1D01`（原始/补丁后）、`0x1D02/0x1D03/0xAA05/0xAA06`、`0x5200/0x5203`、全部 `0x5201/0x5202/0x5204` 以完整 hex + 毫秒时间戳写 `/dev/shmem/rgd-capture.log`（上限 4MB，仅 RAM） |
+| `rg_exp`（数字开关，2 秒热读） | 1=收到 `SupportsRGD=0` 后补发 0x5200（2 秒一次，20 次）；2=声明对齐 entrynav2（64/64/64/128、机动 10、64/8）；4=声明不支持车道（lane storage 0）；8=不等 AA05，0x1D02 后即发 0x5200；16=supports=1 也补发（苹果对照组）；64=组件名改 "HUD" |
+| `NOTE SRC` | 每条 0x5201 输出 `"App名" supports=N maneuvers=累计 lanes=累计 listed=参数13机动数 state=N`，脚本可直接判读 |
+| PPS 新字段 | `source_supports_rgd`、`rgd_maneuver_packets`、`rgd_lane_packets`、`maneuver_list_length` |
+
+**工具链（`tools/amap/`）**：
+
+| 文件 | 用途 |
+|---|---|
+| `build.sh` | zig 或 clang 交叉编译 ARMv7/QNX 的 `librghook{,-most,-both,-kombi}.so`；注意 zig 需 `-mfloat-abi=softfp`（`soft` 会触发后端崩溃），产物 `Flags: EABI5, soft-float ABI`、`NEEDED libc.so.3`，导入符号与旧版一致 |
+| `deploy.sh HOST [plain|most|restore]` | 备份并替换 `/net/hu-omap/var/opt/hmi/data/rw/Plugins/CarPlayMenu/librghook.so`；默认 `plain`（不画 HUD，最小风险），`most` 保留现有渲染 |
+| `probe.sh` | 车机端：`plan/on [exp]/off/exp N/mark/status/report/collect`，自动识别 jacinto→omap 路径与 `/var` 或 `/fs/sda1` 开关目录 |
+| `decode.py` | 电脑端解析 capture：App 汇总、时间线、`IDPATCH` 组件值、`OUTRG` 请求、`--raw` 全 TLV（路名/距离/机动类型/角度/车道），并给结论 |
+| `tests/test_rghook_amap.py` | 主机仿真验证抓包、补发、三种声明变体；与原有链路测试合计 9 个全过 |
+
+**上车流程**（详见脚本 `plan`）：
+
+```bash
+tools/amap/build.sh                              # 已产出，可跳过
+tools/amap/deploy.sh <车机IP> plain              # 备份原库；测试后 restore
+# iDrive 断开/重连 CarPlay
+ssh root@<IP> /tmp/amap/probe.sh on 0
+ssh root@<IP> /tmp/amap/probe.sh mark "高德-导航开始"
+# 按 exp 0→1→2→4→8→16→64 逐步测，每步 mark；2/4/64 需重连
+ssh root@<IP> /tmp/amap/probe.sh report
+ssh root@<IP> /tmp/amap/probe.sh collect /tmp/amap-run1
+scp -r root@<IP>:/tmp/amap-run1 . && python3 tools/amap/decode.py amap-run1/rgd-capture.log --raw
+```
+
+**判读**：任一步 `maneuvers>0` / `lanes>0` / `listed>0` → 数据通道成立，可直接接渲染；全部步骤都是 `supports=0` 且三者恒 0 → 高德 App 侧明确不发 RGD，与 entrynav2 README 结论一致，车机侧不再投入。`listed` 是新验证点：若高德口头声明 0 但 0x5201 参数 13 仍带机动列表，数据其实在链路里。
+
+**已知限制**：`plain` 变体测试期间风挡不画箭头（不影响 CarPlay 与数据）；`rg_exp` 声明类实验只在新建连接时写入 0x1D01，必须重连；脚本不自动重启 CarPlay（走 iDrive）。
+
+---
 
 **装车验证步骤**（换装前先 uninstall 6wb fork——同一安装路径不能混装，见 10.3）：
 
@@ -542,14 +585,16 @@ iDriveDeck 卸载：安装器 Operation 选 `Uninstall`；ECU 相关设置不会
 - [x] 本地仓库换成 fork，切到 `release-2.0.0`，6wb 收进 `third_party/` 子模块
 - [x] 文档整理并推送到 fork（本文）
 - [x] tx 根因确诊（本车只认 tx 4）+ fork 自动机制移植进 release-2.0.0（12-02，见 4.12；未构建未装车）
+- [x] 高德 RGD 取证工具与上车包（12-02，见 4.13）：`rg_capture`/`rg_exp` 抓包与实验开关、zig 交叉编译产物、`probe.sh`/`decode.py`/`deploy.sh`，主机仿真 9 项测试全过
+- [x] 打通 ARMv7 交叉编译（zig clang/ld.lld，`-mfloat-abi=softfp`），主仓库与 6wb fork 均可构建
 
 未完成 / 下一步：
 
-- [ ] **2.0.0+tx 构建**：装 clang/ld.lld 进 WSL（需 sudo 密码）或换有 clang 的机器跑 `sh build.sh`，然后换装验证（先 uninstall 6wb fork），步骤见 4.12
+- [ ] **2.0.0+tx 构建**：`bash tools/amap/build.sh` 已能产出 ARMv7 库，但 2.0.0 正式插件包（menu/hud/probe）与装车验证仍未做（先 uninstall 6wb fork），步骤见 4.12
 - [ ] 风挡 HUD 副本箭头是否切头（苹果地图跑一段，重点看风挡）
 - [ ] HUD 中文路名是否显示；空白则试 `echo utf16 > hud_text_enc`
-- [ ] **高德复测**（静音 + 车机屏启动 + 原厂导航初始化 + debug_log），见 4.10
-- [ ] 高德复测顺带 `grep 0x5200`（判读见 4.10 决策树）；若订阅已发而高德仍 `20=00`，做 4.11 剩余实验：①收到 `SupportsRGD=0` 时补发 `0x5200`，②能力声明对齐 entrynav2（64/64/64/128/10）
+- [ ] **上车跑 4.13 实验 0→1→2→4→8→16→64**，重点看 `NOTE SRC` 的 `supports/listed/maneuvers/lanes`；收 `rgd-capture.log` 后 `decode.py` 判读（原 4.10 复测已并入此流程）
+- [ ] 高德复测顺带 `grep 0x5200`（判读见 4.10 决策树）；若订阅已发而高德仍 `20=00`，做 4.11 剩余实验：①收到 `SupportsRGD=0` 时补发 `0x5200`，②能力声明对齐 entrynav2（64/64/64/128/10）——已实现为 4.13 的 `rg_exp 1/2/4`，直接上车
 - [ ] 用 hud-probe 验证 NBT Evo 是否支持 `0x021E` 硬件圆弧（见 4.11）
 - [ ] `alt_screen` 探针实验：checkout `release-2.0.0` → 编译安装 → `echo "640 480 1 1" > alt_screen` → 高德导航 → 看 `/dev/shmem/cppinch.log` 里 iPhone 是否来要流 111
 - [ ] C05 位图试画进度条：`python3 tools/hud_c05.py pattern bands 221x20 -o /tmp/batch && python3 tools/hud_c05.py push /tmp/batch --host root@169.254.199.99 --inst 2`
@@ -621,3 +666,5 @@ git fetch upstream
 | 22:00 | 本文档完善并推送，准备换机 |
 | 22:00 后 | 添加 cerary/entrynav2-carplay-hud 为子模块（`c021a94`），完成对比分析（见 4.11）；`core.filemode=false` 修复 Windows 侧假 mode diff |
 | 12-02 | 换机后继续：确诊 1.5.0 无箭头根因 = tx 0 被 code 41 拒（本车只认 tx 4，issue #41 同类）；完成 fork tx 自动机制 → release-2.0.0 移植（见 4.12，语法验证通过、未构建装车）；reference/ 补 issue #32 存档；高德/百度症状确认（原厂✓ 苹果✓ 高德✗ 百度✗），复测判读补进 4.10 |
+| 12-02 下午 | 分析 12-02 09:02–09:30 车机日志（BACKUP-27235）：6wb 1.5.6 用 tx 0 画图全答、无 code 41，与 4.12“只认 4”结论不吻合，需上车复核；日志噪音 86% 来自 `hud_log_other=1` |
+| 12-02 傍晚 | 完成 4.13 高德 RGD 取证套件：rghook 抓包/实验开关、zig ARMv7 构建、probe/decode/deploy 脚本、9 项主机测试；产物待上车 |

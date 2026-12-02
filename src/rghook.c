@@ -235,6 +235,117 @@ static int keep_start_marker(void) {
     on = cfg_switch("keep_start_marker");
   return on;
 }
+/* ---------------- RGD probe (tools/amap) ----------------
+   rg_capture: presence switch: every route-guidance / identification packet, in full hex, goes to $RGHOOK_CAPTURE (default
+   /dev/shmem/rgd-capture.log). rg_exp: number switch, read every 2 s, the active experiments:
+     1  resend 0x5200 while the app says SourceSupportsRGD=0 (2 s apart, 20 times)
+     2  0x001E values as entrynav2's (64/64/64/128, 10 maneuvers, 64/8 lanes)
+     4  declare no lane guidance (0x001E params 7 and 8 = 0)
+     8  send 0x5200 on IdentificationAccepted, without waiting for AuthenticationSucceeded
+     16 resend also when SourceSupportsRGD=1 (1 s apart, a control case)
+     64 component name "HUD" instead of "Head-Up Display"
+   Nothing is written and no packet is sent without the switches. */
+#define CAP_PATH "/dev/shmem/rgd-capture.log"
+#define CAP_MAX  (4096 * 1024)
+static int cfg_int(const char *name, int def) {
+  init();
+  const char *cfg = getenv("RGHOOK_CFG");
+  for (int i = 0; i < 3; i++) {
+    const char *d = i == 0 ? cfg : i == 1 ? "/var/opt/hmi/data/rw/carplaymenu" : "/fs/sda1/opt/hmi/data/ID5/carplaymenu";
+    if (!d || !*d)
+      continue;
+    char p[192], b[24];
+    snprintf(p, sizeof p, "%s/%s", d, name);
+    int fd = r_open(p, 0);
+    if (fd < 0)
+      continue;
+    long n = r_read(fd, b, sizeof b - 1);
+    r_close(fd);
+    if (n <= 0)
+      return def;
+    b[n] = 0;
+    const char *q = b;
+    while (*q == ' ' || *q == '\t')
+      q++;
+    int neg = 0, v = 0, nd = 0;
+    if (*q == '-')
+      neg = 1, q++;
+    while (*q >= '0' && *q <= '9' && nd < 9) {
+      v = v * 10 + (*q - '0');
+      q++, nd++;
+    }
+    return nd ? (neg ? -v : v) : def;
+  }
+  return def;
+}
+static int rg_exp(void) {
+  static volatile int val;
+  static u32 at;
+  u32 now = rg_now_ms();
+  if (at && now - at < 2000)
+    return val;
+  at = now;
+  val = cfg_int("rg_exp", 0);
+  return val;
+}
+static int rg_capture_on(void) {
+  static volatile int val;
+  static u32 at;
+  u32 now = rg_now_ms();
+  if (at && now - at < 2000)
+    return val;
+  at = now;
+  val = cfg_switch("rg_capture");
+  return val;
+}
+static int capfd = -2;
+static u32 cap_bytes;
+static volatile int cap_busy;
+static void cap_out(const char *s, u32 n);
+static void cap_hex(const char *tag, u32 mid, const u8 *p, u32 n) {
+  if (!rg_capture_on() || capfd == -3)
+    return;
+  char h[64];
+  snprintf(h, sizeof h, "T%u %s %04x %u ", rg_now_ms(), tag, mid, n);
+  cap_out(h, strlen(h));
+  static const char hex[] = "0123456789abcdef";
+  char b[129];
+  for (u32 i = 0; i < n && capfd != -3; i += 64) {
+    u32 m = n - i < 64 ? n - i : 64, k = 0;
+    for (u32 q = 0; q < m; q++) {
+      b[k++] = hex[p[i + q] >> 4];
+      b[k++] = hex[p[i + q] & 15];
+    }
+    cap_out(b, k);
+  }
+  cap_out("\n", 1);
+}
+static void cap_out(const char *s, u32 n) {
+  while (__atomic_exchange_n(&cap_busy, 1, __ATOMIC_ACQUIRE))
+    usleep(200);
+  if (capfd == -2) {
+    const char *e = getenv("RGHOOK_CAPTURE");
+    capfd = r_open(e && *e ? e : CAP_PATH, 0x301 | 0x8 /* O_APPEND */, 0644);
+    if (capfd < 0)
+      capfd = -3;
+  }
+  if (capfd >= 0) {
+    if (cap_bytes + n < CAP_MAX)
+      r_write(capfd, s, n), cap_bytes += n;
+    else {
+      r_write(capfd, "CAP FULL\n", 9);
+      capfd = -3;
+    }
+  }
+  __atomic_store_n(&cap_busy, 0, __ATOMIC_RELEASE);
+}
+static void cap_note(const char *s) {
+  if (!rg_capture_on() || capfd == -3)
+    return;
+  char b[320];
+  snprintf(b, sizeof b, "T%u NOTE %s\n", rg_now_ms(), s);
+  cap_out(b, strlen(b));
+}
 static u8 checksum(const u8 *b, u32 n) {
   u32 s = 0;
   while (n--)
@@ -265,16 +376,21 @@ static u32 tlv16(u8 *o, u32 id, u32 v) {
 static u32 rg_component(u8 *o) {
   u8 in[256];
   u32 k = 0;
-  static const char nm[] = "Head-Up Display";
+  int e = rg_exp();
+  const char *nm = (e & 64) ? "HUD" : "Head-Up Display";
+  u32 len = (e & 2) ? 64 : 0x100;   /* max road / destination / after-road / description */
+  u32 man = (e & 2) ? 10 : 6;       /* max maneuver storage */
+  u32 ldesc = (e & 2) ? 64 : 0x100; /* max lane guidance description */
+  u32 lcap = (e & 4) ? 0 : ((e & 2) ? 8 : 6); /* lane guidance storage */
   k += tlv16(in + k, 0, RG_COMP_ID);
-  k += tlv(in + k, 1, nm, sizeof nm); /* identifier, name (UTF-8, NUL-terminated) */
-  k += tlv16(in + k, 2, 0x100);
-  k += tlv16(in + k, 3, 0x100);
-  k += tlv16(in + k, 4, 0x100);
-  k += tlv16(in + k, 5, 0x100); /* max road/destination/after-road/description lengths */
-  k += tlv16(in + k, 6, 6);     /* max guidance maneuver storage */
-  k += tlv16(in + k, 7, 0x100);
-  k += tlv16(in + k, 8, 6); /* lane guidance description length, storage */
+  k += tlv(in + k, 1, nm, strlen(nm) + 1); /* identifier, name (UTF-8, NUL-terminated) */
+  k += tlv16(in + k, 2, len);
+  k += tlv16(in + k, 3, len);
+  k += tlv16(in + k, 4, len);
+  k += tlv16(in + k, 5, len);
+  k += tlv16(in + k, 6, man);
+  k += tlv16(in + k, 7, ldesc);
+  k += tlv16(in + k, 8, lcap);
   return tlv(o, 30, in, k);
 }
 /* msg = control message (40 40 len id params); returns new length (written to out) */
@@ -342,12 +458,14 @@ struct rgs_lanes {
 };
 static struct {
   u32 route_state, maneuver_state, dist, dist_units, rem, rem_units, eta, cur_idx, has_cur, next_idx, has_next;
+  u32 src_supports, has_src_supports; /* 0x5201 20 SourceSupportsRouteGuidance: the app's own claim */
   char road[128], dest[128], dist_s[32], rem_s[32], src[64];
   struct rgs_man man[RG_MANS];
   /* lane guidance: RouteGuidanceUpdate 16 LaneGuidanceIndex, 18 LaneGuidanceShowing; LaneGuidanceInformation (0x5204) sets, by index */
   u32 lane_idx, has_lane_idx, lane_show, has_lane_show;
   struct rgs_lanes lanes[RG_LANESETS];
 } st;
+static u32 rg_n5202, rg_n5204, rg_list_len; /* probe counters: maneuver/lane packets, maneuvers listed in 0x5201 13 */
 static const struct rgs_man no_man; /* a maneuver not received (all zero) */
 struct rgs_key {
   u32 used, idx;
@@ -469,8 +587,9 @@ static void publish(void) {
       snprintf(b, sizeof b,
                "@routeguidance\nroute_state:n:%u\nmaneuver_state:n:%u\ndist_to_maneuver:n:%u\ndist_to_maneuver_units:n:%u\n"
                "dist_to_maneuver_string::%s\ndistance_remaining:n:%u\ndistance_remaining_string::%s\ncurrent_road::%s\ndestination:"
-               ":%s\nsource::%s\n",
-               st.route_state, st.maneuver_state, dist, st.dist_units, ds, st.rem, st.rem_s, st.road, st.dest, st.src);
+               ":%s\nsource::%s\nsource_supports_rgd:n:%u\nrgd_maneuver_packets:n:%u\nrgd_lane_packets:n:%u\nmaneuver_list_length:n:%u\n",
+               st.route_state, st.maneuver_state, dist, st.dist_units, ds, st.rem, st.rem_s, st.road, st.dest, st.src,
+               st.has_src_supports ? st.src_supports : 0xffffffffu, rg_n5202, rg_n5204, rg_list_len);
   if (st.has_cur) {
     const struct rgs_man *M = man_get(cur);
     /* maneuver_step_length: the maneuver's step length (0x5202 field 5, metres), the HUD effects' range (hud.h) */
@@ -719,6 +838,8 @@ static void exit_fallback(struct rgs_man *M) {
 }
 
 static void on_rg_locked(u32 mid, const u8 *p, u32 n);
+static void inject_start(void);
+static void rg_resend_if_needed(u32 sup);
 static void kick(void) {
 #ifdef RGHOOK_KOMBI
   rgk_kick();
@@ -728,9 +849,14 @@ static void kick(void) {
 #endif
 }
 static void on_rg(u32 mid, const u8 *p, u32 n) {
+  u32 sup = 0xffffffff;
   st_lock();
   on_rg_locked(mid, p, n);
+  if (mid == 0x5201 && st.has_src_supports)
+    sup = st.src_supports;
   st_unlock();
+  if (mid == 0x5201)
+    rg_resend_if_needed(sup);
   kick();
 }
 /* The log line's length after one more snprintf into b[cap]: at most cap - 1. snprintf returns the length it wanted, not the one it
@@ -742,6 +868,7 @@ static int addk(int k, int r, int cap) {
   return k >= cap ? cap - 1 : k;
 }
 static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
+  cap_hex("INRG", mid, p, n);
   char b[600];
   int k = snprintf(b, sizeof b, "RG 0x%04X", mid);
   u32 idx = 0xffffffff;
@@ -801,6 +928,7 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
           st.dist_units = uint_be(d, dn);
           break;
         case 13: /* ManeuverCurrentList: the maneuvers the iPhone shows now, u16 each; the first is the current one */
+          rg_list_len = dn / 2;
           if (dn >= 2) {
             st.cur_idx = be16(d);
             st.has_cur = 1;
@@ -810,6 +938,10 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
           break;
         case 19:
           cpstr(st.src, sizeof st.src, d, dn);
+          break;
+        case 20: /* SourceSupportsRouteGuidance: the app's own claim (0 = it will not send 0x5202/0x5204) */
+          st.src_supports = uint_be(d, dn);
+          st.has_src_supports = 1;
           break;
         case 16:
           if (dn >= 1) {
@@ -899,6 +1031,16 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
       log_text(b);
     }
   }
+  if (mid == 0x5202)
+    rg_n5202++;
+  if (mid == 0x5204)
+    rg_n5204++;
+  if (mid == 0x5201) {
+    char nb[220];
+    snprintf(nb, sizeof nb, "SRC \"%s\" supports=%u maneuvers=%u lanes=%u listed=%u state=%u", st.src,
+             st.has_src_supports ? st.src_supports : 0xffffffffu, rg_n5202, rg_n5204, rg_list_len, st.route_state);
+    cap_note(nb);
+  }
   publish();
 }
 
@@ -929,12 +1071,35 @@ static void inject_start(void) {
   memcpy(pk + 9, m, k);
   fix_packet(pk, 9 + k + 1);
   r_write(transport_fd, pk, 9 + k + 1);
+  cap_hex("OUTRG", 0x5200, m, k);
   last_out_seq = (last_out_seq + 1) & 0xff;
   delta = (delta + 1) & 0xff;
   injected = 1;
   char b[96];
   snprintf(b, sizeof b, "inject StartRouteGuidanceUpdates seq=%u (delta now %u)\n", last_out_seq, delta);
   log_text(b);
+}
+/* Experiment: the app announced SourceSupportsRGD=0 (0x5201 param 20) yet the accessory keeps asking. 1 = resend for a 0 claim,
+   16 = also for a 1 claim (control), 2 s / 1 s apart, at most 20 a session. Called from the read thread with no lock. */
+static u32 out_left, out_hold_len;
+static u32 last_resend_ms, n_resend;
+static void rg_resend_if_needed(u32 sup) {
+  int e = rg_exp();
+  if (!(e & 1) && !(e & 16))
+    return;
+  if ((e & 1) && sup != 0)
+    return;
+  u32 now = rg_now_ms(), gap = (e & 16) && sup != 0 ? 1000 : 2000;
+  if (n_resend >= 20 || (last_resend_ms && now - last_resend_ms < gap))
+    return;
+  if (out_left || out_hold_len)
+    return;
+  lock();
+  inject_start();
+  unlock();
+  last_resend_ms = now;
+  n_resend++;
+  cap_note("RESEND StartRouteGuidanceUpdates (supports=0 experiment)");
 }
 
 static void log_mid(const char *dir, u32 mid, u32 ml);
@@ -945,7 +1110,6 @@ static u8 out_buf[70000];
    again and dropped it, and the driver resent it the same way.
      out_left   the rest of a packet whose header an earlier write() carried (renumbered there): copied as it is
      out_hold   a header cut by the end of a write() (fewer than 9 bytes): kept and sent with the next one, which carries its rest */
-static u32 out_left, out_hold_len;
 static u8 out_hold[16], out_in[70000 + 16];
 long write(int fd, const void *pv, size_t n) {
   init();
@@ -1036,8 +1200,12 @@ long write(int fd, const void *pv, size_t n) {
           u32 ml = be16(pk + 11);
           if (ml > ln - 10)
             ml = ln - 10;
+          if (rg_capture_on())
+            cap_hex("IDORIG", 0x1D01, pk + 9, ml);
           u32 nm = patch_ident(pk + 9, ml, mb);
           memcpy(pk + 9, mb, nm);
+          if (rg_capture_on())
+            cap_hex("IDPATCH", 0x1D01, mb, nm);
           nl = 9 + nm + 1;
           char b[96];
           snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes\n", ml, nm);
@@ -1142,6 +1310,8 @@ static void packet_done(void) {
     if (ml > pkt_buf_len - 1)
       ml = pkt_buf_len - 1;
     log_mid("in ", mid, ml);
+    if (mid == 0x1D02 || mid == 0x1D03 || mid == 0xAA05 || mid == 0xAA06 || mid == 0x5200 || mid == 0x5203)
+      cap_hex("IN", mid, pkt_buf + 6, ml >= 6 ? ml - 6 : 0);
     if (mid == 0x1D02) {
       ident_ok = 1;
       log_text("IdentificationAccepted\n");
@@ -1155,7 +1325,7 @@ static void packet_done(void) {
     else if ((mid == 0x5201 || mid == 0x5202 || mid == 0x5204) && ml >= 6)
       on_rg(mid, pkt_buf + 6, ml - 6);
   }
-  accepted = ident_ok && auth_ok;
+  accepted = ident_ok && (auth_ok || (rg_exp() & 8)); /* experiment 8: start before AuthenticationSucceeded */
   if (accepted && !injected) {
     lock();
     if (!out_left && !out_hold_len) /* not between the pieces of a driver packet: tried again with the next message */

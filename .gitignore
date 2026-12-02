@@ -2,4 +2,5 @@ out/
 __pycache__/
 .DS_Store
 BACKUP/
+BACKUP-27235/logs/
 .idea/
