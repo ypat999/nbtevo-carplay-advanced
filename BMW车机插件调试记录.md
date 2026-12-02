@@ -452,7 +452,7 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 
 **症状**：主仓库 1.5.0 / 原 2.0.0 装车无箭头（hud-probe 也不画）；6wb fork 一切正常。
 
-**根因**：画图 HUDTerminal 调用（send 末参数）的 DSI 传输类型（tx），本车终端只认 **4**，tx 0 一律被 `code 41`（kErrNotAvailable=0x41）拒绝；BMW 原厂导航自身就用 4。1.5.0 / 原 2.0.0 固定 tx 0 → 全被拒 → 无箭头。fork 含上游 1.5.2/1.5.3 的 tx 自动机制（upstream issue #41 MINI F56 同类、#45 静默检测），因此能画。注意**因车/固件而异**：issue #32 的 F30（ID5_2003）用 1.3.2-6wb（无 tx 机制、固定 0）也能画。
+**根因（12-02 夜装车后修正）**：~~画图 HUDTerminal 调用（send 末参数）的 DSI 传输类型（tx），本车终端只认 4~~ **不成立**。2.0.0+tx 装车实测首图摘要 `transmission type 0, 40 calls sent, 40 answered, refused 0 (code 41: 0)`——本车 6WB 终端 tx 0 完全可用，与 12-02 上午 BACKUP-27235 日志分析一致。1.5.0/旧 2.0.0 无箭头的真实原因在别处（更可能是旧版 6WB layout/句柄处理），tx 自动机制装上无害且路径正确（首图即 tx 0，无需切换，`hud_tx_found` 按设计不写）。保留移植代码：issue #41/#45 的车确实需要它。
 
 **fork 的自动机制**（移植来源 `third_party/bmw-evo-id6-carplay-advanced-6wb/src/hud.h`）：
 
@@ -661,9 +661,9 @@ iDriveDeck 卸载：安装器 Operation 选 `Uninstall`；ECU 相关设置不会
 
 未完成 / 下一步：
 
-- [ ] **2.0.0+tx 装车验证**：构建已完成，待 uninstall 6wb fork 后 `install --hud`（同一安装路径不能混装，见 10.3），步骤见 4.12
-- [ ] 风挡 HUD 副本箭头是否切头（苹果地图跑一段，重点看风挡）
-- [ ] HUD 中文路名是否显示；空白则试 `echo utf16 > hud_text_enc`
+- [x] **2.0.0+tx 装车验证（12-02 夜，成功）**：uninstall --keep-config → `install --hud --restart-hmi`，开关保留，苹果导航 HUD/风挡副本/仪表/中文路名全部正常；首图摘要 `transmission type 0, 40/40 answered, refused 0`——tx 0 本车可用，4.12“只认 4”诊断修正
+- [x] 风挡 HUD 副本箭头切头（装 2.0.0 后确认正常）
+- [x] HUD 中文路名（装 2.0.0 后确认显示）
 - [ ] 用 hud-probe 验证 NBT Evo 是否支持 `0x021E` 硬件圆弧（见 4.11）
 - [ ] `alt_screen` 探针实验：checkout `release-2.0.0` → 编译安装 → `echo "640 480 1 1" > alt_screen` → 高德导航 → 看 `/dev/shmem/cppinch.log` 里 iPhone 是否来要流 111
 - [ ] C05 位图试画进度条：`python3 tools/hud_c05.py pattern bands 221x20 -o /tmp/batch && python3 tools/hud_c05.py push /tmp/batch --host root@169.254.199.99 --inst 2`
@@ -705,8 +705,8 @@ git fetch upstream
 
 ### 10.3 车机侧现状（不要重复装）
 
-- 车上已装 6wb fork v1.5.6，开关 `hud_car=6wb_hud`、`cluster=most`；
-- 若要改代码重装：**用 `third_party/bmw-evo-id6-carplay-advanced-6wb` 或本仓库 `install --hud`，二选一，不要混装**（同一安装路径）；
+- 车上已装**主仓库 2.0.0+tx**（HUD 模式，2026-12-02 夜装），开关 `hud_car=6wb_hud`、`cluster=most`、`menu_v2`、`remap_touchpad`；
+- 6wb fork 已卸载（备份 `BACKUP/20261202-084848` 与车机 `/var/opt/carplay-advanced-backups/`）；如要换回 fork：`third_party/...-6wb` 的 install --hud（同一安装路径，勿与主仓库混装）；
 - 卸载命令见第 6 节。
 
 ### 10.4 未随仓库推送的内容
@@ -739,3 +739,4 @@ git fetch upstream
 | 12-02 傍晚 | 完成 4.13 高德 RGD 取证套件：rghook 抓包/实验开关、zig ARMv7 构建、probe/decode/deploy 脚本、9 项主机测试；产物待上车 |
 | 12-02 晚 | 本机装 clang 14 + ld.lld 14 + zsh，`zsh build.sh` 全量构建通过（plugin/ 完整套件，含 4.13 探针）；默认改用正规工具链，zig 仅备用 |
 | 12-02 夜 | SSH 自启搞定：先试方案 B（mm-ipod 钩子，重启后插件未拉起不生效），改方案 A `SYS_DEBUG=true` store 成功，重启免 Bavarian 直连验证通过（见 5.1）；部署探针库（plain），上车跑完 exp 0/1/2/4/64：高德全部 `supports=0`；苹果对照组 SUCCESS（maneuvers=6 lanes=6）——高德 App 侧不发 RGD 定案，车机已 restore，抓包留档 run1（见 4.13 实测表） |
+| 12-02 深夜 | 装 2.0.0+tx：uninstall 6wb fork（保留开关）→ `install --hud --restart-hmi` → 苹果导航 HUD/风挡副本/仪表/中文路名全正常；首图 `tx 0, 40/40 answered, refused 0`，4.12“本车只认 tx 4”诊断修正（tx 0 可用，auto 未切换） |
