@@ -5,7 +5,7 @@
 #
 # source-root defaults to "." (this repository's src/, the committed tree). Pass
 # third_party/bmw-evo-id6-carplay-advanced-6wb to build the locally patched 1.5.6 fork instead.
-# Needs zig (or clang + ld.lld) on PATH; ZIG=/path/to/zig overrides.
+# Prefers the official clang + ld.lld (same as build.sh); ZIG=/path/to/zig forces zig instead.
 # Outputs into tools/amap/out/ (git-ignored) and prints the sha256 of every file.
 set -e
 cd "$(dirname "$0")/../.."
@@ -17,13 +17,13 @@ CF="-target arm-freestanding-eabi -mcpu=cortex_a15 -mfloat-abi=softfp -ffreestan
 if [ -n "$ZIG" ]; then
   CC="$ZIG cc"
   LLD="$ZIG ld.lld"
-elif command -v zig >/dev/null 2>&1; then
-  CC="zig cc"
-  LLD="zig ld.lld"
 elif command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
   CF="-target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -fno-exceptions -fno-rtti -nostdlib -Wno-everything"
   CC=clang
   LLD=ld.lld
+elif command -v zig >/dev/null 2>&1; then
+  CC="zig cc"
+  LLD="zig ld.lld"
 else
   echo "no compiler: set ZIG=/path/to/zig or install clang + ld.lld" >&2
   exit 1

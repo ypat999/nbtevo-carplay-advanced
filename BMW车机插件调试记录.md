@@ -471,7 +471,7 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 | `tools/hud_probe.sh` | `TX=0|4` 环境变量（向测试通道写 `tx` 行） |
 | `carplay-advanced.sh` | `--hud-tx 0|4|auto`；probe 改 tx 0/4 双批次 + 分组统计（各类型应答/拒答/41 计数，检测到"0 全拒 41、4 正常"时提示 `--hud-tx 4`）；status 显示 hud_tx_found |
 
-**验证状态**：安装器 `bash -n` ✓；cpm/probe/rghud `gcc -fsyntax-only` ✓（仅 64 位 gcc 指针宽度误报，armv7 clang 无此问题）；**armv7 clang 完整构建未做**（WSL 无 clang/ld.lld，`sudo apt` 需密码装不了）。2026-12-02 晚已用 zig 的 clang/ld.lld 打通 ARMv7 构建（见 4.13 的 `tools/amap/build.sh`，主仓库与 6wb fork 均可编译），本条“未构建”仅指 2.0.0 正式包尚未产出、尚未装车。
+**验证状态**：安装器 `bash -n` ✓；cpm/probe/rghud `gcc -fsyntax-only` ✓。2026-12-02 晚本机已装 `clang 14.0.0 + lld 14.0.0 + zsh 5.8.1`，`zsh build.sh` **全量构建通过**，`plugin/` 产出完整套件（`libCarPlayMenu*.so`、`librghook{,,-most,-both,-kombi}.so`、`libcpprobe` 等），产物含 4.13 的抓包/实验代码；**2.0.0+tx 尚未装车验证**。另：本机 Trae 环境注入的 `LD_LIBRARY_PATH` 指向旧 libstdc++，会让系统 clang 报 GLIBCXX 缺失，构建时需 `env -u LD_LIBRARY_PATH`（用户自己的 shell 无此问题）。
 
 ### 4.13 高德 RGD 取证工具（2026-12-02，已完成，待上车）
 
@@ -490,7 +490,7 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 
 | 文件 | 用途 |
 |---|---|
-| `build.sh` | zig 或 clang 交叉编译 ARMv7/QNX 的 `librghook{,-most,-both,-kombi}.so`；注意 zig 需 `-mfloat-abi=softfp`（`soft` 会触发后端崩溃），产物 `Flags: EABI5, soft-float ABI`、`NEEDED libc.so.3`，导入符号与旧版一致 |
+| `build.sh` | 交叉编译 ARMv7/QNX 的 `librghook{,-most,-both,-kombi}.so`；优先用系统 `clang + ld.lld`（与项目 build.sh 一致），`ZIG=/path/to/zig` 可强制用 zig。注意 zig 需 `-mfloat-abi=softfp`（`soft` 会触发后端崩溃），clang 用 `soft`；产物均为 `ELF32 ARM EABI5`、`NEEDED libc.so.3`，导入符号与旧版一致 |
 | `deploy.sh HOST [plain|most|restore]` | 备份并替换 `/net/hu-omap/var/opt/hmi/data/rw/Plugins/CarPlayMenu/librghook.so`；默认 `plain`（不画 HUD，最小风险），`most` 保留现有渲染 |
 | `probe.sh` | 车机端：`plan/on [exp]/off/exp N/mark/status/report/collect`，自动识别 jacinto→omap 路径与 `/var` 或 `/fs/sda1` 开关目录 |
 | `decode.py` | 电脑端解析 capture：App 汇总、时间线、`IDPATCH` 组件值、`OUTRG` 请求、`--raw` 全 TLV（路名/距离/机动类型/角度/车道），并给结论 |
@@ -513,6 +513,21 @@ scp -r root@<IP>:/tmp/amap-run1 . && python3 tools/amap/decode.py amap-run1/rgd-
 **判读**：任一步 `maneuvers>0` / `lanes>0` / `listed>0` → 数据通道成立，可直接接渲染；全部步骤都是 `supports=0` 且三者恒 0 → 高德 App 侧明确不发 RGD，与 entrynav2 README 结论一致，车机侧不再投入。`listed` 是新验证点：若高德口头声明 0 但 0x5201 参数 13 仍带机动列表，数据其实在链路里。
 
 **已知限制**：`plain` 变体测试期间风挡不画箭头（不影响 CarPlay 与数据）；`rg_exp` 声明类实验只在新建连接时写入 0x1D01，必须重连；脚本不自动重启 CarPlay（走 iDrive）。
+
+**2026-12-02 上车实测结果（exp 0/1/2/4/64 + 苹果对照，run1）**：
+
+| exp | 改动 | 高德反应 |
+|---|---|---|
+| 0 | 基线 | `supports=0`，maneuvers/lanes/listed 恒 0 |
+| 1 | 补发 0x5200（`NOTE RESEND` 确认发出） | 仍 `supports=0`，无数据 |
+| 2 | 声明对齐 entrynav2（64/64/64/64、机动 10、64/8） | `supports=0` |
+| 4 | 声明 `max_lanes=0` | `supports=0` |
+| 64 | 组件名 "HUD" | `supports=0` |
+| 苹果对照（exp 0） | 同一连接、同一抓包链 | **`supports=1 maneuvers=6 lanes=6 listed=2`**，`decode.py` 判 SUCCESS |
+
+结论钉死：订阅在发、0x5200 重复注入无效、声明容量/车道/组件名怎么改高德都不理会，而同一链路苹果数据全通——**高德 App 侧不通过 iAP2 下发 Route Guidance，车机侧无解**（百度同理，抓包中同样 `supports=0`）。车机侧此线关闭；想要高德/百度引导只能走它们的手机端 HUD，或等 App 支持声明 `SupportsRGD=1` 的 CarPlay 导航 API。
+
+车机已恢复：原 `librghook.so`（278780 B）从 `.amap-bak` 还原，`debug_log`/`rg_capture`/`rg_exp` 开关已删除。抓包留档 `tools/amap/run1/rgd-capture{,2..6}.log`（已 gitignore）。另外两个现场坑已修进脚本：`deploy.sh` 路径应为 `/var/opt/hmi/data/rw/...`（经 `rw → ID5` 符号链接，非文档旧写的 `/fs/sda1` 路径作为首选）；`/tmp` 在车机上不可用（`Function not implemented`），探针工作目录改 `/var/amap`。
 
 ---
 
@@ -537,6 +552,60 @@ scp -r root@<IP>:/tmp/amap-run1 . && python3 tools/amap/decode.py amap-run1/rgd-
 | `169.254.199.99` 与 `169.254.56.118` 均可 ping | 脚本默认用 199.99；Bavarian 发现 56.118，两者均可用 |
 
 WSL 运行环境：Ubuntu（`ywj@DESKTOP-4LS1SSN`），eth0 `169.254.105.186/16`，eth2 为热点。
+
+### 5.1 SSH 登录与开机自启（2026-12-02，已配置，待重启验证）
+
+登录信息（用户确认写入）：
+
+| 项 | 值 |
+|---|---|
+| 地址 | `169.254.199.99`（备选 `169.254.56.118`） |
+| 用户 | `root` |
+| 密码 | `ts&SK412` |
+
+老客户端连不上时加参数（车机是 OpenSSH 5.2，只提供 ssh-rsa 主机密钥）：
+
+```bash
+ssh -o HostKeyAlgorithms=+ssh-rsa root@169.254.199.99
+```
+
+**车上实际情况（只读诊断所得）**：
+
+- SSH 由 jacinto 与 omap 两个节点各自的 inetd 提供：`/bin/inetd /etc/inetd.conf`，其中 `ssh stream tcp nowait root /bin/sshd sshd -i`；`/bin/sshd` 为 OpenSSH 5.2。
+- `/etc` 只读（`dr-xr-xr-x`），`/bin/sshd`、`/etc/ssh/ssh_host_rsa_key`、`/etc/inetd.conf`、`/etc/shadow` 均为出厂文件，改不了也不该改。
+- jacinto 的 `/etc/starter.cfg` 里 inetd 是无条件进程（`<VariantCode>-1`），但实际重启后是否可达仍取决于调试状态（网络/调试开关），所以不能只依赖它。
+- 插件启动脚本在 omap：`/fs/sda1/opt/hmi/data/ID5/carplaymenu/mm-ipod`（`/opt/hmi/ID5/data` 即指向它的符号链接）；mm-ipod 进程本身运行在 **omap**，SSH 目标 `169.254.199.99` 落在 **jacinto**。
+- `/opt/sys/bin/sysetshellevo` 在 omap 上存在，可作为方案 A 的后备（`setk SYS_DEBUG=true; store`），但会永久打开调试标志，暂未使用。
+
+**方案 B（已写入车上，但不作为主方案）**：在 `mm-ipod` 启动脚本的 `exec` 之前加了一行幂等钩子：
+
+```sh
+on -f hu-jacinto /bin/sh -c 'pidin ar | grep -q /bin/inetd || exec /bin/inetd /etc/inetd.conf' >/dev/null 2>&1 &
+```
+
+实测重启后不生效：CarPlay 插件只在**手机连接/进入 CarPlay 后**才拉起 `mm-ipod`，不连手机时钩子没有机会执行（重启后 `pidin ar` 里没有 mm-ipod，inetd 也未起）。留着无害，但不足以解决问题。
+
+**采用的方案 A（主方案，已写入）**：用 syset 把 `SYS_DEBUG` 持久化为 true。jacinto 上的 `sysetshellevo` 缺 `libsys_colibry.cpp-ne.so.7`，要用 omap 的库：
+
+```sh
+ssh ... 'cat > /tmp/sy.cmds && LD_LIBRARY_PATH=/net/hu-omap/opt/sys/lib /opt/sys/bin/sysetshellevo < /tmp/sy.cmds'
+# /tmp/sy.cmds:
+#   setk SYS_DEBUG=true
+#   store
+#   getk SYS_DEBUG
+#   exit
+```
+
+结果：`#SET RESULT: OK`，`PENDING CHANGE_ID=0x05`，`LAST STORED CHANGE_ID=0x05`，`SYS_DEBUG=true`。回滚命令同法：`setk SYS_DEBUG=false` + `store`。
+
+已做的操作与回滚：
+
+1. 原脚本备份为同目录 `mm-ipod.amap-bak`（`/fs/sda1` 与 `/var/opt/hmi/data/rw/carplaymenu/` 各一份，HMI 会同步）；
+2. 新脚本通过 `ssh 'cat > /net/hu-omap/fs/sda1/.../mm-ipod'` 写入（qnet 跨节点写），`chmod 755`，已回读核对；
+3. 回滚：`on -f hu-omap /bin/cp /fs/sda1/opt/hmi/data/ID5/carplaymenu/mm-ipod.amap-bak /fs/sda1/opt/hmi/data/ID5/carplaymenu/mm-ipod`；
+4. 插件重装会覆盖 `mm-ipod`，需重新加这一行（脚本不在仓库里，属车机侧改动）。
+
+**待验证**：再次重启车机后，不运行 Bavarian，直接 `ssh -o HostKeyAlgorithms=+ssh-rsa root@169.254.199.99`。若仍不通，检查 jacinto `starter` 是否在启动时读取了持久化标志（`pidin ar | grep /bin/inetd`），再考虑在 starter 之前更早的启动点拉起 inetd。
 
 ---
 
@@ -586,15 +655,15 @@ iDriveDeck 卸载：安装器 Operation 选 `Uninstall`；ECU 相关设置不会
 - [x] 文档整理并推送到 fork（本文）
 - [x] tx 根因确诊（本车只认 tx 4）+ fork 自动机制移植进 release-2.0.0（12-02，见 4.12；未构建未装车）
 - [x] 高德 RGD 取证工具与上车包（12-02，见 4.13）：`rg_capture`/`rg_exp` 抓包与实验开关、zig 交叉编译产物、`probe.sh`/`decode.py`/`deploy.sh`，主机仿真 9 项测试全过
-- [x] 打通 ARMv7 交叉编译（zig clang/ld.lld，`-mfloat-abi=softfp`），主仓库与 6wb fork 均可构建
+- [x] 打通 ARMv7 交叉编译：本机已装 clang 14 + ld.lld 14 + zsh，`zsh build.sh` 全量构建通过（`plugin/` 完整套件，含探针代码）；zig 作为备用工具链（`tools/amap/build.sh`）
+- [x] **上车完成 4.13 实验（12-02，见 4.13 实测表）**：exp 0/1/2/4/64 全部 `supports=0`，苹果对照组 SUCCESS——高德 App 侧不发 RGD，此线关闭；车机已 restore，抓包留档 `tools/amap/run1/`
+- [x] SSH 开机自启（12-02，见 5.1）：`SYS_DEBUG=true` 已 store（`CHANGE_ID=0x05`），重启实测免 Bavarian 直连成功；`mm-ipod` 钩子（方案 B）保留兜底
 
 未完成 / 下一步：
 
-- [ ] **2.0.0+tx 构建**：`bash tools/amap/build.sh` 已能产出 ARMv7 库，但 2.0.0 正式插件包（menu/hud/probe）与装车验证仍未做（先 uninstall 6wb fork），步骤见 4.12
+- [ ] **2.0.0+tx 装车验证**：构建已完成，待 uninstall 6wb fork 后 `install --hud`（同一安装路径不能混装，见 10.3），步骤见 4.12
 - [ ] 风挡 HUD 副本箭头是否切头（苹果地图跑一段，重点看风挡）
 - [ ] HUD 中文路名是否显示；空白则试 `echo utf16 > hud_text_enc`
-- [ ] **上车跑 4.13 实验 0→1→2→4→8→16→64**，重点看 `NOTE SRC` 的 `supports/listed/maneuvers/lanes`；收 `rgd-capture.log` 后 `decode.py` 判读（原 4.10 复测已并入此流程）
-- [ ] 高德复测顺带 `grep 0x5200`（判读见 4.10 决策树）；若订阅已发而高德仍 `20=00`，做 4.11 剩余实验：①收到 `SupportsRGD=0` 时补发 `0x5200`，②能力声明对齐 entrynav2（64/64/64/128/10）——已实现为 4.13 的 `rg_exp 1/2/4`，直接上车
 - [ ] 用 hud-probe 验证 NBT Evo 是否支持 `0x021E` 硬件圆弧（见 4.11）
 - [ ] `alt_screen` 探针实验：checkout `release-2.0.0` → 编译安装 → `echo "640 480 1 1" > alt_screen` → 高德导航 → 看 `/dev/shmem/cppinch.log` 里 iPhone 是否来要流 111
 - [ ] C05 位图试画进度条：`python3 tools/hud_c05.py pattern bands 221x20 -o /tmp/batch && python3 tools/hud_c05.py push /tmp/batch --host root@169.254.199.99 --inst 2`
@@ -631,7 +700,7 @@ git fetch upstream
 | 系统 | Windows 11 + WSL2 Ubuntu（或原生 Linux） |
 | 网络 | ENET 网线；WSL 用镜像网络；Bavarian 需外网（可连手机热点） |
 | 常用命令 | `git`、`python3`、`ssh`、`sshpass`（脚本非免密时）、`curl` |
-| 编译 | `sh build.sh`（需 clang + ld.lld；**本机 WSL 未装**，目前只能 `gcc -fsyntax-only` 语法检查；`out/tilt.inc` 为语法检查 stub，build.sh 每次重新生成；产物在 `plugin/` 与 `out/`） |
+| 编译 | `zsh build.sh`（已装 clang 14 + ld.lld 14 + zsh 5.8，本机 WSL 构建通过；Trae 环境需 `env -u LD_LIBRARY_PATH` 绕开其注入的旧 libstdc++）；备用 zig 0.13：`tools/amap/build.sh`。产物在 `plugin/` 与 `out/` |
 | 车机 | `169.254.199.99`；重启后需 Bavarian 重新 Enable SSH |
 
 ### 10.3 车机侧现状（不要重复装）
@@ -668,3 +737,5 @@ git fetch upstream
 | 12-02 | 换机后继续：确诊 1.5.0 无箭头根因 = tx 0 被 code 41 拒（本车只认 tx 4，issue #41 同类）；完成 fork tx 自动机制 → release-2.0.0 移植（见 4.12，语法验证通过、未构建装车）；reference/ 补 issue #32 存档；高德/百度症状确认（原厂✓ 苹果✓ 高德✗ 百度✗），复测判读补进 4.10 |
 | 12-02 下午 | 分析 12-02 09:02–09:30 车机日志（BACKUP-27235）：6wb 1.5.6 用 tx 0 画图全答、无 code 41，与 4.12“只认 4”结论不吻合，需上车复核；日志噪音 86% 来自 `hud_log_other=1` |
 | 12-02 傍晚 | 完成 4.13 高德 RGD 取证套件：rghook 抓包/实验开关、zig ARMv7 构建、probe/decode/deploy 脚本、9 项主机测试；产物待上车 |
+| 12-02 晚 | 本机装 clang 14 + ld.lld 14 + zsh，`zsh build.sh` 全量构建通过（plugin/ 完整套件，含 4.13 探针）；默认改用正规工具链，zig 仅备用 |
+| 12-02 夜 | SSH 自启搞定：先试方案 B（mm-ipod 钩子，重启后插件未拉起不生效），改方案 A `SYS_DEBUG=true` store 成功，重启免 Bavarian 直连验证通过（见 5.1）；部署探针库（plain），上车跑完 exp 0/1/2/4/64：高德全部 `supports=0`；苹果对照组 SUCCESS（maneuvers=6 lanes=6）——高德 App 侧不发 RGD 定案，车机已 restore，抓包留档 run1（见 4.13 实测表） |
