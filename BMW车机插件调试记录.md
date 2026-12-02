@@ -501,18 +501,72 @@ EntryNav2（MINI F56 JCW 实车验证，TI Jacinto6 + eglibc 2.15）上的同类
 ```bash
 tools/amap/build.sh                              # 已产出，可跳过
 tools/amap/deploy.sh <车机IP> plain              # 备份原库；测试后 restore
+tools/amap/deploy.sh <车机IP> probe              # 只更新 probe.sh（不动已装的好库，A/B 测试用这个）
 # iDrive 断开/重连 CarPlay
-ssh root@<IP> /tmp/amap/probe.sh on 0
-ssh root@<IP> /tmp/amap/probe.sh mark "高德-导航开始"
+ssh root@<IP> /var/amap/probe.sh on 0
+ssh root@<IP> /var/amap/probe.sh mark "高德-导航开始"
 # 按 exp 0→1→2→4→8→16→64 逐步测，每步 mark；2/4/64 需重连
-ssh root@<IP> /tmp/amap/probe.sh report
-ssh root@<IP> /tmp/amap/probe.sh collect /tmp/amap-run1
-scp -r root@<IP>:/tmp/amap-run1 . && python3 tools/amap/decode.py amap-run1/rgd-capture.log --raw
+ssh root@<IP> /var/amap/probe.sh report
+ssh root@<IP> /var/amap/probe.sh collect
+scp -r root@<IP>:/var/amap/collect-1 . && python3 tools/amap/decode.py collect-1/rgd-capture.log --raw
 ```
 
 **判读**：任一步 `maneuvers>0` / `lanes>0` / `listed>0` → 数据通道成立，可直接接渲染；全部步骤都是 `supports=0` 且三者恒 0 → 高德 App 侧明确不发 RGD，与 entrynav2 README 结论一致，车机侧不再投入。`listed` 是新验证点：若高德口头声明 0 但 0x5201 参数 13 仍带机动列表，数据其实在链路里。
 
 **已知限制**：`plain` 变体测试期间风挡不画箭头（不影响 CarPlay 与数据）；`rg_exp` 声明类实验只在新建连接时写入 0x1D01，必须重连；脚本不自动重启 CarPlay（走 iDrive）。
+
+### 4.14 双手机 A/B：iOS 版本假设（2026-12-02，环境已就绪，待执行）
+
+**背景**：issue #32 作者（F30 6WB，固件 ID5_2003）称高德会上发转向/路名/距离（仅缺车道），而我们 12-02 实测高德 `supports=0` 恒零。变量候选：iOS 版本、高德版本、固件、其 v1.3.2-6wb 分支。已排除“初始化步骤”（用户装完已用原厂导航发起过一次）。当前测试机：iPhone 13 mini / iOS 15.4.1 / 高德 17.3.1。
+
+**关键事实（已核实）**：Apple 把两种能力分开：
+
+| 能力 | 形态 | 最低 iOS |
+|---|---|---|
+| Instrument Cluster Display（`CPTemplateApplicationInstrumentClusterScene`） | App 自己往仪表画地图 | 15.4 |
+| Share Upcoming Maneuvers with Vehicle（`CPNavigationSession` 的 maneuver / `currentLaneGuidance` 等元数据） | 把转向/车道元数据交给车辆，由车辆自己的仪表/HUD 显示 | **17.4** |
+
+来源：Apple CarPlay 文档（`currentLaneGuidance` 标注 iOS 17.4+）、MacRumors 2024-02-20（iOS 17.4 Beta Adds CarPlay Option to Show Upcoming Maneuvers in Instrument Cluster）。**结论**：iOS 15.4.1 上高德 `supports=0` 不能证明高德没实现，可能只是系统 API 不到 17.4 而不执行；苹果地图能发是因为它是系统应用、不受第三方 API 门槛限制。
+
+**判断**：iOS 15.4.1 是 CarPlay 备用屏（type 111，`CPSupportsInstrumentClusterNavigationScene`）功能的起始版本，且 15.4.1 已是四年前系统，新 App 在旧系统降级兼容是常见做法——iOS 版本是当前最值得验证的变量。
+
+**已准备的运行环境**：
+
+| 项 | 状态 |
+|---|---|
+| 车机 | 已装 2.0.0（HUD 模式，含 `rg_capture`/`rg_exp`），SSH 自启（`SYS_DEBUG=true`） |
+| `tools/amap/probe.sh` | 已修：`mark` 不再依赖 QNX `date +%s`（改用计数器 `M<n> MARK`）；`collect` 默认 `/var/amap/collect-<n>`（车机无 `/tmp`）；`plan` 增加双手机 A/B 流程 |
+| `tools/amap/deploy.sh` | 新增 `probe` 模式：只上传 `probe.sh`，**不覆盖**车上已装的好库 |
+| `tools/amap/decode.py` | 已验证：对 run1 抓包判读正确（苹果 SUCCESS / 高德 APP-SIDE），并打印 `MARK` 行 |
+| `alt_screen` 探针 | **HUD 模式不可用**：`libcppinch.so` 只在 `--full` 安装集里（`FILES_FULL`），HUD-only 未装；要用需手工部署库 + Connectivity wrapper（见 `src/cpm.cpp` 的 `kConnectivityShadow`），风险与收益不成正比，暂不做 |
+
+**执行流程**（约 5 分钟/台）：
+
+```bash
+# 0. 电脑接 ENET：出现新网卡后配地址（示例）
+ip -4 addr; sudo ip addr add 169.254.105.186/16 dev <新网卡>; sudo ip link set <新网卡> up
+ping -c 1 169.254.199.99
+# 1. 只更新脚本，不动已装插件
+tools/amap/deploy.sh 169.254.199.99 probe
+# 2. 车机端开抓包（exp 0 基线）
+ssh root@169.254.199.99 /var/amap/probe.sh on 0
+ssh root@169.254.199.99 /var/amap/probe.sh mark "phoneA iPhone13mini iOS15.4.1 高德17.3.1"
+# 3. 车机屏上启动高德导航，保持 60 s；再跑一次苹果地图作对照
+ssh root@169.254.199.99 /var/amap/probe.sh mark "A amap done"
+ssh root@169.254.199.99 /var/amap/probe.sh report
+# 4. 断开 CarPlay，换借来的手机（先在 iDrive「移动设备」里完成蓝牙/Wi-Fi 配对并打开 CarPlay；手机上装好高德、登录、允许定位），重复 2-3，mark 用 phoneB
+# 5. 收包回电脑判读，最后关开关
+ssh root@169.254.199.99 /var/amap/probe.sh collect
+scp -r root@169.254.199.99:/var/amap/collect-1 .
+python3 tools/amap/decode.py collect-1/rgd-capture.log
+ssh root@169.254.199.99 /var/amap/probe.sh off
+```
+
+**判读标准**：
+
+- 新手机（≥ iOS 17.4）的高德 `supports=1` 且 `maneuvers>0` → **iOS 版本假设成立**，问题闭环在系统侧；
+- 新手机仍是 `supports=0` → 排除 iOS；此时看 `collect` 回来的 `rghook.log`（`probe.sh on` 已开 `debug_log`，会记录两个方向前 400 个消息 ID）里是否出现新的消息类型——若转弯期间只有 0x52xx 且都为空，说明高德确实没发；若出现未知 ID，再考虑“不是 0x5201 通道”的假设；
+- 两台手机的苹果地图都应是 `supports=1 maneuvers>0`（链路对照，必须成立）。
 
 **2026-12-02 上车实测结果（exp 0/1/2/4/64 + 苹果对照，run1）**：
 

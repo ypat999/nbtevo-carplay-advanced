@@ -2,6 +2,7 @@
 # Install the RGD-probe librghook on the car, or put the old one back.
 #
 #   tools/amap/deploy.sh [HOST] [plain|most|both|kombi]    (default root@169.254.199.99 plain)
+#   tools/amap/deploy.sh [HOST] probe                      only upload probe.sh (keep the installed librghook)
 #   tools/amap/deploy.sh [HOST] restore
 #
 # The head unit's OpenSSH 5.2 only offers an ssh-rsa host key, so the client is run with HostKeyAlgorithms=+ssh-rsa.
@@ -32,6 +33,12 @@ R() { "${S[@]}" "$HOST" "$1" < /dev/null; }
 
 if [ "$WHAT" = restore ]; then
   R "if [ -f $P/librghook.so.amap-bak ]; then cp $P/librghook.so.amap-bak $P/librghook.so.new && mv $P/librghook.so.new $P/librghook.so && echo restored; else echo 'no backup'; exit 1; fi; ls -l $P/librghook.so*"
+  exit 0
+fi
+if [ "$WHAT" = probe ]; then   # only the control script; the installed librghook stays as it is
+  R "mkdir -p /var/amap"
+  "${S[@]}" "$HOST" "cat > /var/amap/probe.sh" < "$HERE/probe.sh"
+  R "chmod 755 /var/amap/probe.sh; echo probe.sh updated; ls -l /var/amap/probe.sh"
   exit 0
 fi
 case $WHAT in plain) LIB=$HERE/../../plugin/librghook.so; ALT=$HERE/out/librghook.so ;;

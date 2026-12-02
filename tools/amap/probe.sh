@@ -29,6 +29,16 @@ PPS=$OM/dev/shmem/carplaymenu-routeguidance
 
 plan() {
   cat <<'EOF'
+Two-phone A/B (the iOS-version question), about 5 minutes per phone:
+  probe.sh on
+  probe.sh mark "phoneA iPhone13mini iOS15.4.1 高德17.3.1"
+  start 高德 navigation FROM THE CAR SCREEN, keep it navigating 60 s, probe.sh mark "A amap done"
+  probe.sh report
+  (disconnect CarPlay, connect the other phone, same steps, mark "phoneB ..."): the capture keeps both, marks separate them
+  probe.sh collect            -> /var/amap/collect-<n> on the unit; scp it back and run decode.py
+  probe.sh off
+Control in the same capture: Apple Maps on each phone sends supports=1 maneuvers>0 and proves the link works.
+
 Before any step (phone): 高德 updated, iOS version noted, keep the phone unlocked; in 高德 check every HUD / CarPlay /
 dashboard / "抬头显示" switch you can find and turn it on; start the route from the CAR screen (not the phone).
 Test matrix (mark every step: probe.sh mark "..."):
@@ -48,7 +58,7 @@ on() {
   : > "$CFG/debug_log"
   : > "$CFG/rg_capture"
   echo "${1:-0}" > "$CFG/rg_exp"
-  rm -f "$CAP"
+  rm -f "$CAP" "$CAP.markn"
   echo "on: debug_log rg_capture rg_exp=$(cat "$CFG/rg_exp") capture=$CAP"
   echo "declaration experiments 2/4/64 need a new CarPlay connection; 1/8/16 are live"
 }
@@ -66,8 +76,13 @@ exp() {
 
 mark() {
   [ -f "$CAP" ] || : > "$CAP"
-  echo "$(date +%s) MARK $*" >> "$CAP"
-  echo "mark: $*"
+  # QNX date has no +%s on every image: the counter alone identifies a mark, the date is free text after it
+  n=$(cat "$CAP.markn" 2>/dev/null)
+  case $n in ''|*[!0-9]*) n=0 ;; esac
+  n=$((n + 1))
+  echo "$n" > "$CAP.markn"
+  echo "M$n MARK $(date 2>/dev/null) $*" >> "$CAP"
+  echo "mark M$n: $*"
 }
 
 status() {
@@ -113,8 +128,11 @@ report() {
 }
 
 collect() {
-  d=${1:-/tmp/amap-$(date +%Y%m%d-%H%M%S)}
-  mkdir -p "$d"
+  # no /tmp on this unit: default to /var/amap/collect-<n>
+  n=1
+  while [ -e "/var/amap/collect-$n" ]; do n=$((n + 1)); done
+  d=${1:-/var/amap/collect-$n}
+  mkdir -p "$d" || { echo "cannot create $d"; exit 1; }
   cp "$CAP" "$d/" 2>/dev/null
   cp "$LOG" "$d/" 2>/dev/null
   cp "$PPS" "$d/" 2>/dev/null
