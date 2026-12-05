@@ -131,6 +131,12 @@ int main() {
     else if (!strcmp(cmd, "askm")) askMirrorSize();
     else if (!strcmp(cmd, "readbox2")) readBox2();
     else if (!strcmp(cmd, "switches")) chooseBox();
+    else if (!strcmp(cmd, "prepare")) {
+      prepareClear();
+      printf("PREPARE car=%d inst=%u mirror=%d ifixed=%d mfixed=%d 6wb=%d handles=%04x,%04x,%04x,%04x,%04x,%04x tx=%u\n",
+             g_car, g_inst, g_mirror, g_instFixed, g_mirrorFixed, g_6wb, hFrame, hStreet, hDist, hUnit, hBufA, hBufB, g_tx);
+    }
+    else if (!strcmp(cmd, "linewidth")) printf("LINEWIDTH %u\n", g_lw);
     else if (!strcmp(cmd, "guide")) { Guide g; bool ok = readGuide(g); printf("GUIDE %d FROM %u ROAD %s\n", ok, g.roadFrom, g.road); }
     else if (!strcmp(cmd, "fixed")) { g_mirrorFixed = 1; g_mirror = 0; }   // hud_inst "0"
     else if (!strcmp(cmd, "layout6wb")) { use6wb("switch file hud_layout"); layoutLine(); }
@@ -277,6 +283,54 @@ class Hud6wbPath(unittest.TestCase):
     def test_6wa_never_copies(self):
         out = self.run_h('model 0', 'two', 'detect', 'draw')                               # a 6WA guess: 82/02 is not drawn on
         self.assertEqual({i for _, i, _, _ in self.calls(out)}, {0})
+
+    def test_arrow_outline_width_and_none(self):
+        # hud_linewidth / menu Arrow outline: default 6; 0 sends filled polygons only. Invalid values keep the default.
+        p = Path(self.tmp.name) / 'hud_linewidth'
+        try:
+            p.unlink(missing_ok=True)
+            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 6'])
+            p.write_text('2\n')
+            out = self.run_h('switches', 'linewidth', 'layout6wb', 'fixed', 'draw')
+            self.assertEqual(self.line(out, 'LINEWIDTH'), ['LINEWIDTH 2'])
+            widths = [d[2] for _, _, f, d in self.calls(out) if f == 0x219]
+            self.assertTrue(widths)
+            self.assertEqual(set(widths), {2})
+            types = [d[4] for _, _, f, d in self.calls(out) if f == 0x21D]
+            self.assertIn(3, types)
+            self.assertIn(2, types)                                                         # filled and closed outline
+            p.write_text('0\n')
+            out = self.run_h('switches', 'layout6wb', 'fixed', 'draw')
+            widths = [d[2] for _, _, f, d in self.calls(out) if f == 0x219]
+            self.assertEqual(set(widths), {0})
+            types = [d[4] for _, _, f, d in self.calls(out) if f == 0x21D]
+            self.assertTrue(types)
+            self.assertEqual(set(types), {3})                                               # no second outline item
+            p.write_text('99\n')
+            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 6'])
+        finally:
+            p.unlink(missing_ok=True)
+
+    def test_copies_outline_width_auto_and_override(self):
+        # 82/02's copy scales 6 px with the default 56 px box: round(6 * 56 / 100) = 3; hud_linewidth_2 overrides only the copy.
+        lw = Path(self.tmp.name) / 'hud_linewidth'
+        lw2 = Path(self.tmp.name) / 'hud_linewidth_2'
+        lw.write_text('6\n')
+        lw2.unlink(missing_ok=True)
+        try:
+            out = self.run_h('model 3', 'two', 'switches', 'detect', 'draw')
+            widths = {i: {d[2] for _, inst, f, d in self.calls(out) if f == 0x219 and inst == i} for i in (0, 2)}
+            self.assertEqual(widths[0], {6})
+            self.assertEqual(widths[2], {3})
+
+            lw2.write_text('1\n')
+            out = self.run_h('model 3', 'two', 'switches', 'detect', 'draw')
+            widths = {i: {d[2] for _, inst, f, d in self.calls(out) if f == 0x219 and inst == i} for i in (0, 2)}
+            self.assertEqual(widths[2], {1})
+            self.assertEqual(widths[0], {6})
+        finally:
+            lw.unlink(missing_ok=True)
+            lw2.unlink(missing_ok=True)
 
     # 1.3.9, issue #26: Chinese street names showed as "?????" on a 6WB (all its texts went as ISO-8859-15)
     def texts(self, out):
@@ -461,6 +515,33 @@ class Hud6wbPath(unittest.TestCase):
     def test_car_6wb_no_copies_even_with_82_02(self):
         out = self.with_car('6wb', 'model 3', 'two', 'switches', 'detect', 'draw')
         self.assertEqual({i for _, i, _, _ in self.calls(out)}, {0})
+
+    def test_probe_clear_prepares_the_6wb_terminal_and_handles(self):
+        # probe.cpp no longer starts with the default 6WA handles / 82/00: prepareClear applies hud_car before dsiOpen.
+        for word, want in (('hud_only', 'car=5 inst=2 mirror=0 ifixed=1 mfixed=1 6wb=1'),
+                            ('6wb_hud', 'car=3 inst=0 mirror=1 ifixed=1 mfixed=1 6wb=1'),
+                            ('6wb', 'car=2 inst=0 mirror=0 ifixed=0 mfixed=1 6wb=1')):
+            out = self.with_car(word, 'two', 'prepare')
+            line = self.line(out, 'PREPARE')
+            self.assertEqual(len(line), 1, out)
+            self.assertIn(want, line[0], out)
+            self.assertIn('handles=0017,001a,001b,001c,001f,0020', line[0], out)
+            self.assertTrue(line[0].endswith('tx=0'), out)
+
+        Path(self.tmp.name, 'hud_tx').write_text('4\n')
+        try:
+            out = self.with_car('hud_only', 'prepare')
+        finally:
+            Path(self.tmp.name, 'hud_tx').unlink()
+        self.assertTrue(self.line(out, 'PREPARE')[0].endswith('tx=4'), out)
+
+        probe = (ROOT / 'src/probe.cpp').read_text()
+        clear = probe.split('void clearMost(const char *pid) {', 1)[1].split('\n}', 1)[0]
+        self.assertLess(clear.index('hud::prepareClear();'), clear.index('hud::dsiOpen()'))
+        hud = (ROOT / 'src/hud.h').read_text()
+        prepare = hud.split('void prepareClear() {', 1)[1].split('\n}', 1)[0]
+        order = [prepare.index(x) for x in ('readCar();', 'readInst();', 'use6wb(', 'readTx();', 'loadKept();')]
+        self.assertEqual(order, sorted(order))
 
     def test_car_6wa_and_mini(self):
         out = self.with_car('6wa', 'model 3', 'switches', 'detect', 'draw')            # a cluster that would answer as a 6WB

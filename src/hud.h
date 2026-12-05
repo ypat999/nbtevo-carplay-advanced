@@ -740,6 +740,8 @@ void readTx() {
 // (hud_probe.sh colours in daylight). Without the file the effect colour is the same day and night.
 int g_fxDay = -1;
 u8 g_fillDim = 3;  // the context tone: grey (F54; 0x0A, the first choice, is transparent there); hud_mono draws everything in kFill
+u32 g_lw = 6;      // 6WB outline width (hud_linewidth, read in chooseBox): 0 = no closed outline; the menu offers 0/1/2/3/6
+int g_lw2 = -1;    // copies' outline width (hud_linewidth_2): -1 = scale g_lw with their picture box
 // Test switches (files in the settings folder, read when the HUD starts; all off by default, the drawing without them is unchanged):
 //   hud_convex   the convex pieces of before instead of whole polygons. Whole polygons (hudshapes.h mergePieces, a few calls a picture
 //                instead of up to 96, which is what makes the two effects below cheap) are always on since 2026-11-13: the F54 terminal
@@ -955,6 +957,18 @@ void chooseBox() {
     g_fxColour = (u8)col;
   if (readNums("hud_colour_day", &day, 1) == 1 && day < 20)
     g_fxDay = (int)day;
+  g_lw = 6;  // the 6WB outlines: the menu's Arrow outline (hud_linewidth), 0 = filled polygons only
+  u32 lw = 0;
+  if (readNums("hud_linewidth", &lw, 1) == 1 && lw <= 20) {
+    g_lw = lw;
+    logf1("CarPlayMenu: HUD: arrow outlines %u px (switch hud_linewidth; 0 = none)", g_lw);
+  }
+  g_lw2 = -1;  // the copies: -1 = automatic, otherwise hud_linewidth_2's fixed width (0..20)
+  u32 lw2 = 0;
+  if (readNums("hud_linewidth_2", &lw2, 1) == 1 && lw2 <= 20) {
+    g_lw2 = (int)lw2;
+    logf1("CarPlayMenu: HUD: copies' arrow outlines %u px (switch hud_linewidth_2)", lw2);
+  }
   logf1("CarPlayMenu: HUD: test switches concave %u fill %u blink %u", g_concave, g_fillOn, g_blinkOn);
   if (g_fillOn || g_blinkOn)
     logf1("CarPlayMenu: HUD: effect cap %u m, colour %u, by day %d", g_fxCap, g_fxColour, (u32)g_fxDay);
@@ -1161,8 +1175,8 @@ void mirrorSize(u16 w, u16 h) {
     return;  // the full plane: the default box stays
   g_box2Due = 1;
 }
-// one AddPolygon copy (handle, item, type, count, points): its points mapped from the 6WB picture's box into g_box2
-void box2Points(u8 *m, u32 n) {
+// the copies' box worked out from a new size answer, before it is used
+void box2Ready() {
   if (g_box2Due) {
     g_box2Due = 0;
     fitBox2(g_mw, g_mh);
@@ -1170,6 +1184,25 @@ void box2Points(u8 *m, u32 n) {
     logf1("CarPlayMenu: HUD: 82/02's picture buffer is %u x %u", g_mw, g_mh);
     logBox2("fitted to 82/02's picture buffer");
   }
+}
+// the copies' outline width: hud_linewidth_2, else g_lw scaled with their box (rounded, at least 1 and at most g_lw)
+u32 lineWidth2() {
+  box2Ready();
+  if (g_lw2 >= 0)
+    return (u32)g_lw2;
+  if (!g_lw || g_box2Mode == 2)
+    return g_lw;
+  int dw = g_box2.x1 - g_box2.x0;
+  int v = ((int)g_lw * dw * 2 + 100) / 200;  // round(g_lw * dw / 100), without floating point
+  if (v < 1)
+    v = 1;
+  else if (v > (int)g_lw)
+    v = (int)g_lw;
+  return (u32)v;
+}
+// one AddPolygon copy (handle, item, type, count, points): its points mapped from the 6WB picture's box into g_box2
+void box2Points(u8 *m, u32 n) {
+  box2Ready();
   if (g_box2Mode == 2)
     return;
   u32 k = m[5];
@@ -1227,6 +1260,8 @@ bool call(u16 fkt, const u8 *d, u32 n, bool primary = false, u32 tx = kTxSwitch)
     u16 h0 = (u16)(d[0] << 8 | d[1]);
     if (fkt == kAddPolygonFkt && g_6wb && n >= 6 && (h0 == hBufA || h0 == hBufB))
       box2Points(m, n);
+    if (fkt == kSetLineWidth && g_6wb && n == 3 && (h0 == hBufA || h0 == hBufB))
+      m[2] = (u8)lineWidth2();  // only the copies' SetLineWidth; the primary terminal keeps g_lw
     noteSent(fkt, m, n);
     usleep(5000);
     send(mh, kFBlock, instOf(1 - slotOf(g_inst)), fkt, kOpStartResultAck, m, n, tx);
@@ -1521,10 +1556,11 @@ bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
     be16(d + 6 + 4 * i, (u16)q[i].x);
     be16(d + 8 + 4 * i, (u16)q[i].y);
   }
-  if (!g_6wb || k + 1 > kPolyPts)
+  if (!g_6wb || !g_lw || k + 1 > kPolyPts)
     return call(kAddPolygon, d, 6 + 4 * k);
   // 6WB: the navigation set its plane up itself (fill mode, line colour) and its own look is outlines; JayJay saw polylines
-  // (type 2, line width 6) there. So the polygon goes as filled and again as a closed outline (item idx + 0x100).
+  // (type 2, line width 6) there. So the polygon goes as filled and again as a closed outline (item idx + 0x100). g_lw 0
+  // (menu Arrow outline > None) sends the filled polygon only.
   call(kAddPolygon, d, 6 + 4 * k);
   be16(d + 2, (u16)(idx + 0x100));
   d[4] = 2;
@@ -1783,7 +1819,7 @@ void drawPicture(u16 buf, const Guide &g, u32 level, bool high) {
     applyFill(s, level);
   addLanes(s, g.lanes, g.nl, g.side == 1);  // the iPhone's lanes under the arrow, while it shows them
   callH(kRemoveAll, buf);
-  callHB(kSetLineWidth, buf, g_6wb ? 6 : 0);  // 6WB: the outlines (polygon); JayJay: 6 looks right, 0x16 far too thick
+  callHB(kSetLineWidth, buf, g_6wb ? (u8)g_lw : 0);  // 6WB: the outlines (menu Arrow outline / hud_linewidth; default 6)
   callHB(kSetFillColor, buf, kFill);          // as the BMW navigation does
   u32 tone = 0;
   if (g_concave) {  // whole polygons (always, unless the test switch hud_convex)
@@ -2553,6 +2589,15 @@ void loadKept() {
     }
   if (!g_mapKnown)
     textOverride();
+}
+// probe.cpp's clear of a left-over arrow: the sender's car/terminal/handle configuration before the DSI client opens.
+void prepareClear() {
+  readCar();
+  readInst();
+  if (g_car == kCar6wb || g_car == kCar6wbHud || g_car == kCarHudOnly)
+    use6wb("car type BMW 6WB cluster");
+  readTx();
+  loadKept();
 }
 // once the terminal is known: the kept maps, the layout (the picture box follows in the worker)
 void initTerminal() {

@@ -17,6 +17,7 @@
 //       84 / 85  Fill toward the turn       hud_fill (hud.h): the maneuver fills with the effect colour over the last 300 m
 //       88 / 89  Blink near the turn        hud_blink: it blinks route colour <-> effect colour in the last fifth
 //       Effect colour                       96-98 / 99-101: Orange / Grey / White = hud_colour 5 / 3 / 4 (F54 palette at night)
+//       Arrow outline                       154-158 / 159-163: None / 1 / 2 / 3 / 6 px = hud_linewidth (6WB outlines; default 6)
 //       108 / 109 HUD debug log
 //     120 > Car and HUD type (main menu, 1.4.2) 124-128 / 129-133: Automatic / BMW 6WA cluster / BMW 6WB cluster / BMW 6WB cluster + HUD /
 //                                           MINI = hud_car auto / 6wa / 6wb / 6wb_hud / mini (1.4.0; hud.h readCar: the layout, the
@@ -264,6 +265,28 @@ int colourLevel() {
     if (kColours[k].index == c)
       return k;
   return -1;
+}
+
+// "HUD effects > Arrow outline": the 6WB polygons' closed outline, hud_linewidth (hud.h). 0 sends only the filled polygon; the
+// default 6 is what this branch has always used. Other values 0..20 are accepted in the file (as the later 6wb fork's switch).
+struct Outline {
+  unsigned action, model;
+  u32 width;
+  const char *label;
+};
+const int kOutlineN = 5;
+const Outline kOutlines[kOutlineN] = { { 154, 159, 0, "None" },
+                                      { 155, 160, 1, "1 px" },
+                                      { 156, 161, 2, "2 px" },
+                                      { 157, 162, 3, "3 px" },
+                                      { 158, 163, 6, "6 px" } };
+const char *const kHudLineWidth = "/var/opt/hmi/data/rw/carplaymenu/hud_linewidth";
+int outlineLevel() {
+  u32 w = flagNum(kHudLineWidth, 6, 0, 20);
+  for (int k = 0; k < kOutlineN; k++)
+    if (kOutlines[k].width == w)
+      return k;
+  return -1;  // a hand-written width: none of the radio buttons is ticked
 }
 
 // "Car and HUD type" (1.4.0; in the main menu since 1.4.2): radio buttons for hud_car, which hud.h reads when it starts (readCar). The words and
@@ -1934,6 +1957,39 @@ bool onColGrey(void *, const bmw::Parcel &) {
 bool onColWhite(void *, const bmw::Parcel &) {
   return setColour(2);
 }
+bool setOutline(int k) {
+  char v[16];
+  int n = snprintf(v, sizeof v, "%u", kOutlines[k].width);
+  mkdir(kCfgDir, 0777);
+  int fd = open(kHudLineWidth, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd >= 0) {
+    long w = write(fd, v, (unsigned long)n);
+    (void)w;
+    close(fd);
+  }
+  for (int j = 0; j < kOutlineN; j++)
+    g_app->updateModel(kOutlines[j].model, j == k);
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: Arrow outline -> %s (hud_linewidth %u; %s)", kOutlines[k].label, kOutlines[k].width,
+           kHudOnly ? "applies at the next CarPlay connection, or Restart CarPlay" : "applies after Restart to apply");
+  logLine(b);
+  return true;
+}
+bool onOutline0(void *, const bmw::Parcel &) {
+  return setOutline(0);
+}
+bool onOutline1(void *, const bmw::Parcel &) {
+  return setOutline(1);
+}
+bool onOutline2(void *, const bmw::Parcel &) {
+  return setOutline(2);
+}
+bool onOutline3(void *, const bmw::Parcel &) {
+  return setOutline(3);
+}
+bool onOutline6(void *, const bmw::Parcel &) {
+  return setOutline(4);
+}
 bool setCar(int k) {
   mkdir(kCfgDir, 0777);
   int fd = open(kHudCar, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -2084,6 +2140,13 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = cols[k];
     self->addHandler(kColours[k].action, d);
   }
+  static const Stub outlines[kOutlineN] = { onOutline0, onOutline1, onOutline2, onOutline3, onOutline6 };
+  for (int k = 0; k < kOutlineN; k++) {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = outlines[k];
+    self->addHandler(kOutlines[k].action, d);
+  }
   static const Stub cars[kCarN] = { onCar0, onCar1, onCar2, onCar3, onCar4, onCar5 };
   for (int k = 0; k < kCarN; k++) {
     bmw::ActionDelegate d;
@@ -2113,6 +2176,9 @@ bool appOnInit(bmw::PluginApp *self) {
   int cl = colourLevel();
   for (int k = 0; k < 3; k++)
     self->updateModel(kColours[k].model, k == cl);
+  int ol = outlineLevel();
+  for (int k = 0; k < kOutlineN; k++)
+    self->updateModel(kOutlines[k].model, k == ol);
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);

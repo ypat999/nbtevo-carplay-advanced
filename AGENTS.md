@@ -178,6 +178,7 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | ... > Blink near the turn | 88 / 89 | `hud_blink` | after restart |
 | ... > HUD debug log | 108 / 109 | `hud_debug` | within 5 s (`hud.h` checks the file; the HUD-only menu's lines go to `/var/iap/rghook.log`): a summary line (layout, host, calls), then the next 600 HUDTerminal messages |
 | ... > Effect colour > (93) Orange / Grey / White | 96-98 / 99-101 | `hud_colour` = 5 / 3 / 4 (no file: 5, Orange) | after restart |
+| ... > Arrow outline > (152) None / 1 / 2 / 3 / 6 px | 154-158 / 159-163; button 151 / model 153 | `hud_linewidth` = 0 / 1 / 2 / 3 / 6 (no file: 6) | after restart (HUD-only: next CarPlay connection) |
 | Car and HUD type > (121) Automatic / BMW 6WA / BMW 6WB / BMW 6WB + HUD / BMW 6WB, HUD only / MINI | 124-127, 147, 128 / 129-132, 148, 133 | `hud_car` = `auto` / `6wa` / `6wb` / `6wb_hud` / `hud_only` / `mini` | after restart (HUD-only: the next CarPlay session) |
 | Restart CarPlay (20, right under Car and HUD type) | 144 / 145 | - | at once: mm-ipod stopped (cprestart.h), Connectivity's next session reads the switches |
 | iDrive control > (41) Enable knob tilts | 6 / 17 | `remap_knob` | after restart |
@@ -468,11 +469,15 @@ first in `LD_PRELOAD`; other `write()` calls go to the next library in the chain
 
 - **Outgoing**: `IdentificationInformation` (0x1D01) gets 0x5200/0x5203 added to MessagesSentByAccessory, 0x5201/0x5202/0x5204 to
   MessagesReceivedFromDevice, and a `RouteGuidanceDisplayComponent` (param 30: id 0x0F0E, name "Head-Up Display", 256-character
-  limits, 6 maneuvers, lane guidance); lengths and checksums are fixed.
+  limits, 6 maneuvers, lane guidance); lengths and checksums are fixed. `patch_ident` receives the temporary and output capacities:
+  a message whose expanded form does not fit, or whose TLVs are malformed, is forwarded unchanged rather than overflowing `mb[8192]`
+  or `out_buf`.
 - **Inject**: `StartRouteGuidanceUpdates` (0x5200) goes out once **both** `IdentificationAccepted` (0x1D02) and
   `AuthenticationSucceeded` (0xAA05) have arrived: a real iPhone identifies first and authenticates afterwards, and ignored a request
   sent between the two. The packet takes the next link sequence number; every later driver packet is renumbered (+delta) and every
-  acknowledgement the phone sends is shifted back (-delta), so both ends see a gap-free link.
+  acknowledgement the phone sends is shifted back (-delta), so both ends see a gap-free link. It is marked injected and the sequence /
+  delta advance only after the whole packet was written. A partial write keeps `inject_pk` / `inject_w` and continues at that offset;
+  ordinary driver writes wait for the remainder, and a new SYN discards the old request (`tests/test_rghook_ident.py`).
 - **The log line of a route-guidance message** (`on_rg_locked`, built on every message, logged only with `debug_log`): until 1.5.0
   its length grew by what `snprintf` wanted to write, so a long street name or maneuver description took it past its 600 bytes and
   the next `snprintf(b + k, sizeof b - k, ...)` wrote past the end of the buffer on mm-ipod's stack (there since 1.0). `addk` keeps
@@ -606,7 +611,10 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     on the picture buffers are mapped linearly (`box2Points`, in `call`) from the 6WB picture box (66,18)-(166,143) into `g_box2`:
     `hud_box_2` "x0 y0 x1 y1" (plane coordinates) or "full" (unchanged); else, if 82/02 answers ImageGetSize for its picture buffer
     (`askMirrorSize`, once per session from the worker, both forms, tx 0 and 4) with less than 221 x 158, the 4:5 box fitted into it
-    with 1/8 free (`fitBox2`); else (88,12)-(144,82). The cluster's own picture is not touched. Untried in a car.
+    with 1/8 free (`fitBox2`); else (88,12)-(144,82). The cluster's own picture is not touched. The copies' `SetLineWidth` is scaled
+    with their box (`lineWidth2`, round(`g_lw` x box width / 100), at least 1; `full` or `g_lw` 0 keeps the same value).
+    `hud_linewidth_2` fixes it (0..20) instead; the cluster's width comes from the menu's Arrow outline / `hud_linewidth`.
+    Untried in a car.
   - **Texts on a 6WB** (1.3.9, issue #26: Chinese street names showed "?????" on a 6WB and its HUD; up to 1.3.8 `setText` itself
     put '?' for every character outside ISO-8859-15 on a 6WB): Latin-only texts keep coding 01 (ISO-8859-15, JayJay's verified 6WB
     coding); any other text goes in 00 (UTF-16BE, the 6WA's and MINI's coding; issue #6's Chinese "6wb-utf16" build reportedly worked),
@@ -912,7 +920,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | `librghook-most.so` | `RGHOOK_MOST` | `rghud.cpp` (`hud.h`) | + MOST drawing in mm-ipod |
 | `librghook-both.so` | both | both | + both |
 
-- **Cluster choice** (`carplaymenu/cluster`, written by the installer; **chosen at install time, nothing probes at run time**):
+- **Cluster choice** (`carplaymenu/cluster`, written by the installer; nothing probes at run time):
 
 | Choice | Full install (menu plugin) | HUD-only install (no menu plugin) |
 |---|---|---|
@@ -920,9 +928,11 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | `kombi` | `librghook-kombi.so`; the plugin draws nothing (`hud.h kombiOnly`) | `librghook-kombi.so` |
 | `both` | `librghook-kombi.so`; the plugin draws on MOST too | `librghook-both.so` |
 
-  The default comes from the installer's probe (`libcpprobe.so`: a TCP connect to 160.48.199.96:30502, closed at once, nothing
-  sent): KOMBI found = `kombi`, else `most` (also when the probe gives no answer). The probe cannot see a MOST HUDTerminal, so `both`
-  is only available with `--cluster both`. There is one MOST sender either way (the plugin or `librghook-most/-both`, never both).
+  The default on a first install comes from the installer's probe (`libcpprobe.so`: a TCP connect to 160.48.199.96:30502, closed at once, nothing
+  sent): KOMBI found = `kombi`, else `most` (also when the probe gives no answer). An existing `cluster` is kept on reinstall and is
+  read before a HUD-only update moves the old settings folder; `--cluster` overrides it. The probe cannot see a MOST HUDTerminal, so `both`
+  is available with `--cluster both` or by keeping the recorded choice. There is one MOST sender either way (the plugin or
+  `librghook-most/-both`, never both).
 - **Left-over arrows**: mm-ipod lives for one CarPlay session, and a session ending with an arrow up would leave it on the cluster.
   - While an arrow is shown, `RG_KOMBI_MARKER` (`/dev/shmem/carplaymenu-kombi.shown`) or `RG_MOST_MARKER`
     (`/dev/shmem/carplaymenu-most.shown`) holds mm-ipod's pid.
@@ -930,7 +940,10 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     is minimal, without `LD_PRELOAD`): `while kill -0 <pid>; do sleep 3; done`, then `CPM_CLEAR=<pid> LD_PRELOAD=libcpprobe.so
     /bin/cat`.
   - The probe clears each marker that **still names that pid**; a newer session's arrow is left alone. For the KOMBI it sends the
-    cancel; for MOST it uses its own `hud.h` client (`dsiOpen`, wait up to 8 s for registration and the 82/00 host, `drawClear`).
+    cancel; for MOST `prepareClear()` reads `hud_car` / `hud_inst`, selects the configured 6WB handles and loads the kept maps before
+    `dsiOpen`, then uses its own `hud.h` client (wait up to 8 s for registration and the host, `drawClear`). On a lost KOMBI link
+    `clearFailed` stays true until a later cancel succeeds, so the worker does not remove the watcher marker merely because its
+    display state was reset.
   - A new KOMBI worker also clears any marker it finds before it draws.
 
 ## Boot, restart and the bootloop guard
@@ -1021,12 +1034,13 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
      folder (the mm-ipod wrapper, its copy of mm-ipod, `hud_guidance`) and moves the earlier one into the backup, so an earlier full
      install's layouts, `carplay.ini` and Connectivity wrapper are not linked by boot.sh any more. Since 1.3.3 the earlier folder's
      HUD settings go into the new one: `hud_*` (the menu's HUD effects, colour and debug log, the HUD tuning, the learnt handle
-     maps), `kombi_*` (the KOMBI street's width, 1.3.5) and `debug_log`. Until 1.3.3 they were lost on every turn-by-turn update,
-     while the plan said "switches stay in place".
+     maps), `kombi_*` (the KOMBI street's width, 1.3.5), `debug_log`, `remap_touchpad`, `touchpad_mm`, `cluster`,
+     `carplay-conn.ini` and `carplay-conn.ours`. Until 1.3.3 only the HUD subset was kept, while the plan said "switches stay in place".
   3. Switch: from here on a failed step puts every moved directory back.
   4. After the commit, `boot.sh` relinks and `carplaymenu/cluster` is written. `--restart-hmi` reboots only after the backup copy.
-- Actions: `install`, `uninstall [--keep-config]`, `status` (build, hashes, files, links, PIDs, the cluster probe and the recorded
-  choice, backups), `restart`, `check`.
+- Actions: `install`, `uninstall [--keep-config]`, `status` (build, hashes, the installed variant's file set, links, PIDs, the cluster probe and the recorded
+  choice, backups), `restart`, `check`. Uninstall uses the full shadow list and also removes Connectivity's generated
+  `/var/opt/conn/carplay/carplay.ini` link without treating that working copy as a system original.
 - **`check`** (1.2.0, issue #7; computer only, refused on the head unit): read only, it stops after the software check, before any
   upload (`status` uploads the script). On either generation: the hashes and the known build, `hmi_scan` (its `fs` lines = the
   CARPLAY_FULLSCREEN flag code, `tilt` lines), and both layouts read over SSH (`layout_facts`: no `LT_State_CarPlay`, keyed on
@@ -1133,9 +1147,9 @@ built and checked against the package's layouts only, **untested in a car** (nor
 |---|---|
 | `/var/opt/hmi/data/rw/Plugins/CarPlayMenu/` | the plugin (= `/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu` at boot) |
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
-| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car` |
+| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_linewidth`, `hud_debug`, `hud_car` |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
-| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler` |
+| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_linewidth_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler` |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |
 | `/dev/shmem/carplaymenu-hudcmd` | the HUDTerminal test channel |
 | `/dev/shmem/carplaymenu-kombi.shown`, `-most.shown` | markers: the pid of the mm-ipod with an arrow shown |
@@ -1172,6 +1186,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_kombi.py` | `kombi.h` against a fake KOMBI on 127.0.0.1: headers, sequences, rejection, cookies, reconnect, probe, the clear's pid check, mappings, the lane row kept through a short gap and sent on its second tick; the street by width (the width table, USPS's list as ghackt sent it, each stage, exits on every exit maneuver, the ruler) |
 | `test_rgkombi.py` | `librghook-kombi` end to end: iAP2 messages in, KOMBI frames out, marker, switch off, left-over arrow, BMW-route yield (a log file in place of `sloginfo`), a route-state-0 gap kept and one over 8 s cleared, a maneuver's data waited for, `kombi_road_max` and `kombi_road_ruler` |
 | `test_rghook_reroute.py` | `rghook.c` (issue #9): the start marker skipped after a reroute, the distance in each unit, `keep_start_marker`, the cases left as before |
+| `test_rghook_ident.py` | IdentificationInformation expansion capacity / malformed TLVs forwarded unchanged; a partly written StartRouteGuidance packet continued at the same offset, with sequence and delta advanced only after the complete write |
 
 Not covered on the computer: anything that needs the HMI, Connectivity or MOST (`hud.h`'s DSI client itself, the hooks inside the real
 mm-ipod and its transport (`test_rghook_link.py` drives them through a socket pair), the `spawn` of `sloginfo`, `setprio`).

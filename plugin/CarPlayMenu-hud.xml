@@ -3,6 +3,7 @@
        20 CarPlay Advanced Settings: CarPlay directions in HUD, HUD effects >, Car and HUD type >, Restart CarPlay, iDrive control >, Restart to apply
        81   HUD effects: Effect colour >, Fill toward the turn, Blink near the turn, HUD debug log
        93     Effect colour: Orange, Grey, White
+      152     Arrow outline: None, 1 px, 2 px, 3 px, 6 px
       121   Car and HUD type: Automatic, BMW 6WA cluster, BMW 6WB cluster, BMW 6WB cluster + HUD, BMW 6WB, HUD only, MINI
        41   iDrive control: Touchpad >
        44     Touchpad: Enable touchpad (iDrive 6), Touchpad sensitivity >
@@ -33,6 +34,12 @@
     <raAction id="96" />
     <raAction id="97" />
     <raAction id="98" />
+    <hmiAction id="151" target="152" />
+    <raAction id="154" />
+    <raAction id="155" />
+    <raAction id="156" />
+    <raAction id="157" />
+    <raAction id="158" />
     <raAction id="108" />
     <hmiAction id="120" target="121" />
     <raAction id="124" />
@@ -105,6 +112,29 @@
     <raBoolModel id="99" />
     <raBoolModel id="100" />
     <raBoolModel id="101" />
+    <textIdModel id="153" textId="34">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="164" textId="35">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="165" textId="36">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="166" textId="37">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="167" textId="38">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="168" textId="39">
+      <synonyms />
+    </textIdModel>
+    <raBoolModel id="159" />
+    <raBoolModel id="160" />
+    <raBoolModel id="161" />
+    <raBoolModel id="162" />
+    <raBoolModel id="163" />
     <raBoolModel id="109" />
     <textIdModel id="110" textId="25">
       <synonyms />
@@ -166,9 +196,19 @@
     <hmiState id="81" text="HUD effects" textModel="82">
       <components>
         <button action="92" id="95" model="94" text="" />
+        <button action="151" id="174" model="153" text="" />
         <checkbox action="84" id="87" model="85" text="" textModel="86" />
         <checkbox action="88" id="91" model="89" text="" textModel="90" />
         <checkbox action="108" id="111" model="109" text="" textModel="110" />
+      </components>
+    </hmiState>
+    <hmiState id="152" text="Arrow outline" textModel="153">
+      <components>
+        <radiobutton action="154" id="169" model="159" text="" textModel="164" />
+        <radiobutton action="155" id="170" model="160" text="" textModel="165" />
+        <radiobutton action="156" id="171" model="161" text="" textModel="166" />
+        <radiobutton action="157" id="172" model="162" text="" textModel="167" />
+        <radiobutton action="158" id="173" model="163" text="" textModel="168" />
       </components>
     </hmiState>
     <hmiState id="121" text="Car and HUD type" textModel="122">

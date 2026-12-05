@@ -48,6 +48,7 @@ LAYOUT_COMMON_ID5=/opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged
 MMIPOD=/opt/conn/bin/carplay/mm-ipod
 CONNECTIVITY=/opt/conn/bin/Connectivity
 CARPLAY_INI=/opt/conn/data/carplay/carplay.ini
+CONN_WORK_INI=/var/opt/conn/carplay/carplay.ini   # Connectivity's working copy: a link, but never an original to restore
 NBT_AAD_PLUGIN=/opt/hmi/ID5/data/ro/Plugins/NbtAad
 BACKUPS=/var/opt/carplay-advanced-backups
 LOCK=/var/opt/carplay-advanced.lock
@@ -569,6 +570,8 @@ parse_args "$@"
 # On the head unit the computer passes --mode (and --kind); a manual run falls back to the generation's default. From a computer the
 # mode is resolved after the generation is detected, so this initial value is replaced there.
 [ -n "$MODE" ] || MODE=$(default_mode)
+# Uninstall cleans every full and HUD shadow link, whatever --mode was passed; it does not install or validate a file set.
+if [ "$ACTION" = uninstall ]; then MODE=full; fi
 apply_mode
 # iDrive 6, turn-by-turn only: mm-ipod is shadowed by a wrapper that LD_PRELOADs librghook and runs a copy of the original (the plugin
 # makes this at runtime on id5; on id6 there is no menu plugin, so the installer builds it). $SETTINGS holds the switch, the wrapper and
@@ -1073,11 +1076,19 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy
         omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
-        MODE=${MODE_REQ:-$(default_mode)}; apply_mode
+        MODE=${MODE_REQ:-$(default_mode)}
+        if [ "$ACTION" = status ] && [ -z "$MODE_REQ" ]; then
+            # A forced HUD install on iDrive 5 (or full on iDrive 6) does not follow the generation default: inspect the plugin.
+            installed_mode=$(omap "/bin/ksh -c 'if [ -f $PLUGIN/hud_only ]; then echo hud; elif [ -d $PLUGIN ]; then echo full; fi'" < /dev/null) || installed_mode=
+            case "$installed_mode" in hud) MODE=hud ;; full) MODE=full ;; esac
+        fi
+        apply_mode
         gen=$([ "$KIND" = id6 ] && echo 'iDrive 6' || echo 'iDrive 5')
         ok "Head unit: $gen, ${hmi_version:-unknown}"
         # (until 1.5.0 the second expansion was ${MODE_REQ:-...}, which printed the chosen mode again: "hud (chosen)hud", issue #27)
-        if [ -n "$MODE_REQ" ]; then mode_why=' (chosen)'; else mode_why=' (recommended for this HMI; --full / --hud to change)'; fi
+        if [ -n "$MODE_REQ" ]; then mode_why=' (chosen)'
+        elif [ "$ACTION" = status ] && [ "$MODE" != "$(default_mode)" ]; then mode_why=' (installed variant)'
+        else mode_why=' (recommended for this HMI; --full / --hud to change)'; fi
         [ "$ACTION" = check ] || ok "Install mode: $MODE$mode_why"
         # mm-ipod, in every mode: with the directions installed it is a link to the wrapper, so its kept original copy is hashed
         mm_path=$MMIPOD
@@ -1181,6 +1192,8 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     omap "/bin/ksh -c 'rm -rf $STAGE; mkdir -p $STAGE/CarPlayMenu'" < /dev/null || die "Cannot create $STAGE on hu-omap."
     send "$0" "$STAGE/carplay-advanced.sh"
     args=$ACTION
+    # status must inspect the same file set as the installed variant (HUD-only has no libcppinch.so)
+    if [ "$ACTION" = status ]; then args="$args --mode $MODE"; fi
     if [ "$ACTION" = install ]; then
         for item in $FILES; do send "$SRC/$item" "$STAGE/CarPlayMenu/$item"; done
         [ "$SOFTWARE" != scanned ] || send "$WORK/build.tab" "$STAGE/CarPlayMenu/build.tab"
@@ -1761,7 +1774,7 @@ need=0
 add_need() { s=$(size_of "$1") || die "Cannot read the size of $1"; need=$((need + s)); }
 
 if [ "$ACTION" = uninstall ] && ! exists "$PLUGIN" && ! exists "$SETTINGS" && [ "$HOOKS" -eq 0 ] \
-    && [ ! -L "$MMIPOD" ] && [ ! -L "$CONNECTIVITY" ] && [ ! -L "$CARPLAY_INI" ] && ! layout_linked; then
+    && [ ! -L "$MMIPOD" ] && [ ! -L "$CONNECTIVITY" ] && [ ! -L "$CARPLAY_INI" ] && [ ! -L "$CONN_WORK_INI" ] && ! layout_linked; then
     say 'Already uninstalled. No changes.'
     exit 0
 fi
@@ -1838,6 +1851,7 @@ else
     if [ -d "$PLUGIN" ]; then say "  remove $PLUGIN (moved to the backup)"; fi
     if [ "$HOOKS" -eq 1 ]; then say "  $START_SCREEN: remove the boot-hook line"; fi
     say '  remove the plugin path-manager links (only links, never a file), so the originals are used again'
+    if [ -L "$CONN_WORK_INI" ]; then say "  remove the Connectivity working-copy link $CONN_WORK_INI (no original is kept: Connectivity rebuilds it)"; fi
 case "$HUD_TX_FORCE" in
     0|4) say "  write $SETTINGS/hud_tx: HUDTerminal transmission type $HUD_TX_FORCE (--hud-tx)" ;;
     auto) say "  remove $SETTINGS/hud_tx: HUDTerminal transmission type automatic (--hud-tx auto)" ;;
@@ -1851,9 +1865,19 @@ if [ "$ACTION" = install ]; then
         CLUSTER_KIND=$CLUSTER_FORCE
         say "Cluster: $CLUSTER_KIND (--cluster)"
     else
-        CLUSTER_LINE=$(cluster_probe "$PAYLOAD/libcpprobe.so")
-        cluster_say "$CLUSTER_LINE"
-        CLUSTER_KIND=$(cluster_kind "$CLUSTER_LINE")
+        # Read the old value before a HUD-only upgrade moves $SETTINGS away; the probe is only for a first install or an invalid value.
+        if [ -f "$SETTINGS/cluster" ] && [ ! -L "$SETTINGS/cluster" ]; then
+            CLUSTER_KIND=$(cat "$SETTINGS/cluster") || CLUSTER_KIND=
+        fi
+        case "$CLUSTER_KIND" in
+            most|kombi|both) say "Cluster: $CLUSTER_KIND (kept from the existing installation)" ;;
+            *)
+                CLUSTER_KIND=
+                CLUSTER_LINE=$(cluster_probe "$PAYLOAD/libcpprobe.so")
+                cluster_say "$CLUSTER_LINE"
+                CLUSTER_KIND=$(cluster_kind "$CLUSTER_LINE")
+                ;;
+        esac
     fi
     if [ -z "$CLUSTER_KIND" ]; then
         CLUSTER_KIND=most
@@ -2113,12 +2137,13 @@ WRAP
     # touchpad to CarPlay itself (iDrive 5 needs the full plugin's hook); the plugin cannot tell the two apart, the installer can
     if [ "$KIND" = id6 ]; then echo 1 > "$BACKUP/staged-settings/idrive6" || die 'Cannot stage the iDrive 6 marker.'; fi
     # The earlier folder's HUD settings go into the new one (1.3.3): the menu's HUD effects, colour and debug log, the HUD tuning and
-    # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), and debug_log. The rest of it stays in the
-    # backup only: an earlier full install's layouts, carplay.ini and Connectivity wrapper must not be linked by boot.sh in a
-    # turn-by-turn install.
+    # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), and debug_log. Also keep the manual
+    # Connectivity ini and its saved original, plus cluster (read before the move above). The rest stays in the backup only: an
+    # earlier full install's layouts, carplay.ini and Connectivity wrapper must not be linked by boot.sh in a turn-by-turn install.
     kept=
     if [ -d "$SETTINGS" ]; then
-        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm; do
+        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
+                 "$SETTINGS"/carplay-conn.ini "$SETTINGS"/carplay-conn.ours "$SETTINGS"/cluster; do
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
             if [ -f "$f" ] && [ ! -L "$f" ]; then
@@ -2222,6 +2247,12 @@ if [ "$ACTION" = uninstall ]; then
             say "Link removed: $path (the original is used from the next start of its process)"
         fi
     done
+    # This is a generated working copy, not a system original: remove only the link and never back it up in originals/.
+    if [ -L "$CONN_WORK_INI" ]; then
+        unshadow "$CONN_WORK_INI" || die "Cannot remove the link $CONN_WORK_INI"
+        echo "$CONN_WORK_INI" >> "$BACKUP/unlinked"
+        say "Link removed: $CONN_WORK_INI (Connectivity rebuilds its working copy)"
+    fi
 fi
 flush_if_available
 echo 'File transaction completed.' > "$BACKUP/COMMITTED"

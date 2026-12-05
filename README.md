@@ -40,7 +40,8 @@ The menu:
 Media/Radio > CarPlay Advanced Settings
   Full-screen CarPlay
   CarPlay directions in HUD
-  HUD effects >        Effect colour > (Orange, Grey, White) / Fill toward the turn / Blink near the turn / HUD debug log
+  HUD effects >        Effect colour > (Orange, Grey, White) / Arrow outline > (None, 1, 2, 3, 6 px)
+                       / Fill toward the turn / Blink near the turn / HUD debug log
   Car and HUD type >   Automatic / BMW 6WA cluster / BMW 6WB cluster / BMW 6WB cluster + HUD / BMW 6WB, HUD only / MINI
   Restart CarPlay
   iDrive control >     Enable knob tilts
@@ -56,7 +57,8 @@ puts on the turn-by-turn part by default (`--hud`), with a **HUD-only menu** in 
 ```
 Media/Radio > CarPlay Advanced Settings
   CarPlay directions in HUD
-  HUD effects >        Effect colour > (Orange, Grey, White) / Fill toward the turn / Blink near the turn / HUD debug log
+  HUD effects >        Effect colour > (Orange, Grey, White) / Arrow outline > (None, 1, 2, 3, 6 px)
+                       / Fill toward the turn / Blink near the turn / HUD debug log
   Car and HUD type >   Automatic / BMW 6WA cluster / BMW 6WB cluster / BMW 6WB cluster + HUD / BMW 6WB, HUD only / MINI
   Restart CarPlay
   iDrive control >     Touchpad >   Enable touchpad / Touchpad sensitivity > (Low, Medium, High)      (iDrive 6)
@@ -119,7 +121,10 @@ draws its picture again once it is done; a short "no route" from the iPhone (aft
 gaps, and a maneuver without a distance shows "0 m".
 
 **HUD effects** (MOST, menu *HUD effects*): the maneuver fills up with the effect colour toward the turn and / or blinks near it. The
-start marker never fills or blinks.
+start marker never fills or blinks. **Arrow outline** sets the 6WB outline around every filled polygon: None draws filled shapes
+only, while 1 / 2 / 3 / 6 px keep the outline thinner or at the previous default. It is stored as `hud_linewidth` and read when the
+HUD starts; other widths from 0 to 20 can be written to that file directly. On a second HUD terminal (82/02) the width is scaled with
+its smaller picture box; `hud_linewidth_2` overrides that width (0–20, or the same value as the cluster when set to `full`).
 
 The pictures as the plugin draws them (white = the way to go, grey = context). They are built by the plugin's own code from
 [Mapbox's drawings](https://github.com/mapbox/mapbox-navigation-ios/tree/v0.40.0/MapboxNavigation) (ISC licence, see NOTICE):
@@ -213,7 +218,9 @@ sh carplay-advanced.sh hud-probe              # HUD shows nothing? asks the clus
 ```
 
 Options: `--hud` / `--full` (turn-by-turn only, or everything), `--cluster most|kombi|both` (where the directions go, instead of
-what the installer detects), `--yes` (no questions), `--host user@address`, `--help`.
+what the installer detects or the recorded choice), `--yes` (no questions), `--host user@address`, `--help`. A reinstall keeps the
+recorded cluster choice; an explicit `--cluster` overrides it. `status` inspects the installed variant (full or HUD-only), and
+uninstall also removes Connectivity's generated working-ini link.
 
 What changes on the head unit: the plugin folder, the settings folder, and **one line** in the boot script (removed again by
 uninstall). Everything else happens at run time and is gone after a restart once the plugin is removed.

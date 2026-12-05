@@ -72,6 +72,20 @@ def tlv(pid, v):
     return struct.pack('>HH', len(v) + 4, pid) + v
 
 
+class DropNext(list):
+    """Arm FakeKombi's one-request drop for the next n requests, including the sender's reconnect/retry attempt."""
+    def __init__(self, initial, server, n):
+        super().__init__(initial)
+        self.server = server
+        self.left = n
+
+    def append(self, item):
+        super().append(item)
+        if self.left:
+            self.left -= 1
+            self.server.drop_after = 1
+
+
 def maneuver(idx, mtype, road, angle=0):
     return (tlv(0, struct.pack('>H', 0x0F0E)) + tlv(1, struct.pack('>H', idx)) + tlv(3, bytes([mtype])) + tlv(4, road.encode() + b'\0')
             + tlv(11, struct.pack('>h', angle)) + tlv(8, b'\x00'))
@@ -183,6 +197,28 @@ class RgKombi(unittest.TestCase):
         self.msg(0x5201, update(state=2))                                 # Arrived: the factory cancel
         reqs = self.wait_requests(6)
         self.assertEqual([r['session'] for r in reqs], list(range(400, 406)))
+        self.assertFalse(self.marker.exists())
+
+    def test_lost_link_keeps_marker_until_a_successful_cancel(self):
+        self.start()
+        self.msg(0x5202, maneuver(0, 1, 'Main Street'))
+        self.msg(0x5201, update())
+        self.assertEqual(len(self.wait_requests(97)), 97)
+        self.assertTrue(self.marker.exists())
+
+        # Both the distance frame and Client::send's one retry lose the connection: Output::linkLost resets shown.
+        self.k.requests = DropNext(self.k.requests, self.k, 2)
+        self.msg(0x5201, update(metres=400, text='400 m'))
+        failed = self.wait_requests(2, timeout=8)
+        self.assertEqual([r['method'] for r in failed], [0xA, 0xA])  # the frame and its one retry, both dropped
+        self.assertTrue(self.marker.exists(), self.logtext())
+        self.assertIn('distance FAILED', self.logtext())
+
+        reqs = self.wait_requests(97, timeout=10)                  # after 5 s the whole graph is sent again
+        self.assertEqual(len(reqs), 97, self.logtext())
+        self.assertTrue(self.marker.exists())
+        self.msg(0x5201, update(state=2))                          # arrived: only a confirmed cancel removes the watcher marker
+        self.assertEqual(len(self.wait_requests(6)), 6)
         self.assertFalse(self.marker.exists())
 
     def test_guidance_gap_keeps_the_arrow(self):

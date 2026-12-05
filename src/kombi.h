@@ -1465,8 +1465,10 @@ struct Output {
       log("CarPlayMenu: KOMBI: %s FAILED: %s", what, c.detail);
     return r;
   }
-  // a link problem: the next tick tries again after 5 s, with the whole graph
+  // a link problem: the next tick tries again after 5 s, with the whole graph. The old arrow's cancel is still unconfirmed, so the
+  // session marker must stay until a later clear() succeeds (rgkombi.cpp).
   void linkLost(u32 now) {
+    clearFailed = true;
     reset();
     c.closeFd();
     retryAt = now + 5000;

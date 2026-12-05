@@ -26,7 +26,14 @@ int close(int);
 int unlink(const char *);
 int usleep(unsigned) { return 0; }
 }
+// hud.h passes QNX's flags (O_WRONLY 1, O_CREAT 0x100, O_TRUNC 0x200); the host's numbers differ.
+static int h_open(const char *p, int f, ...) {
+  if (!f) return open(p, 0);
+  return open(p, 1 | 0x40 /* O_CREAT */ | ((f & 0x200) ? 0x200 /* O_TRUNC */ : 0), 0644);
+}
+#define open h_open
 #include "src/hud.h"
+#undef open
 using namespace hud;
 static void inject(unsigned char inst, unsigned short src, unsigned short dst, unsigned short fkt, unsigned char op,
                    const unsigned char *d, unsigned n) {

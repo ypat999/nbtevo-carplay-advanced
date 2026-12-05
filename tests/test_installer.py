@@ -59,6 +59,7 @@ class Base(object):
             'MMIPOD': r / 'opt/conn/bin/carplay/mm-ipod',
             'CONNECTIVITY': r / 'opt/conn/bin/Connectivity',
             'CARPLAY_INI': r / 'opt/conn/data/carplay/carplay.ini',
+            'CONN_WORK_INI': r / 'var/opt/conn/carplay/carplay.ini',
             'NBT_AAD_PLUGIN': r / 'opt/hmi/ID5/data/ro/Plugins/NbtAad',
             'BACKUPS': r / 'var/opt/carplay-advanced-backups',
             'LOCK': r / 'var/opt/carplay-advanced.lock',
@@ -281,7 +282,9 @@ class InstallTest(Base):
         (s / 'hud_guidance').write_bytes(b'')                          # as 1.3.2 left it
         kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
                 'kombi_road_max': '16\n', 'kombi_road_ruler': '1',                    # 1.3.5: the KOMBI street's width too
-                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n'}   # 1.5.0: iDrive 6 touchpad, #28
+                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n',   # 1.5.0: iDrive 6 touchpad, #28
+                'carplay-conn.ini': '[TouchPadInput]\nPrimaryInput=YES\n',            # manual Connectivity working ini + its original
+                'carplay-conn.ours': '[TouchPadInput]\nPrimaryInput=YES\n', 'cluster': 'both\n'}
         for n, v in kept.items():
             (s / n).write_text(v)
         (s / 'fullscreen').write_text('1')                              # a full install's switch: not part of a turn-by-turn one
@@ -801,6 +804,20 @@ class FromComputerTest(Base):
         self.assertIn('mm-ipod is not one we know (sha256 %s)' % mm, out)
         self.assertIn('Done: CarPlay Advanced Settings is installed', out)
 
+    def test_status_uses_the_installed_mode_file_list(self):
+        self.computer('install', '--hud')
+        out = self.computer('status')
+        self.assertIn('Plugin: installed', out)
+        self.assertNotIn('missing: libcppinch.so', out)
+        self.assertNotIn('missing: libCarPlayMenu.so', out)
+        self.computer('uninstall')
+        self.computer('install')
+        out = self.computer('status')
+        self.assertNotIn('missing: libcppinch.so', out)
+        # The full file set is still checked: removing one is reported only in full mode.
+        (self.p['PLUGIN'] / 'libcppinch.so').unlink()
+        self.assertIn('missing: libcppinch.so', self.computer('status'))
+
     def test_mmipod_known(self):
         mm = sha(elf(b'mm-ipod', etype=2))
         s = self.script.read_text()
@@ -1197,7 +1214,7 @@ class UninstallStatusTest(Base):
     def test_uninstall_removes_both_layout_links(self):
         self.install_with_switches()
         self.link_both_layouts()
-        out = self.run_script('uninstall')
+        out = self.run_script('uninstall', '--hud')   # even an explicit HUD mode cleans full-only links
         self.assertIn('SUCCESS: uninstall completed', out)
         self.assertFalse(self.p['LAYOUT'].is_symlink())
         self.assertFalse(self.p['LAYOUT_ID5'].is_symlink())
@@ -1230,6 +1247,34 @@ class UninstallStatusTest(Base):
         self.assertNotIn('still a link', out)
         self.assertFalse(self.p['LAYOUT'].is_symlink())
         self.assertFalse(self.p['LAYOUT_ID5'].is_symlink())
+
+    def test_uninstall_removes_conn_work_ini_link_only(self):
+        self.install_with_switches()
+        ini = self.p['SETTINGS'] / 'carplay-conn.ini'
+        ini.write_text('[TouchPadInput]\nPrimaryInput=YES\n')
+        self.p['CONN_WORK_INI'].symlink_to(ini)
+        dry = self.run_script('uninstall', '--dry-run')
+        self.assertIn('remove the Connectivity working-copy link', dry)
+        self.assertTrue(self.p['CONN_WORK_INI'].is_symlink())
+        out = self.run_script('uninstall')
+        self.assertIn('Link removed: %s' % self.p['CONN_WORK_INI'], out)
+        self.assertFalse(self.p['CONN_WORK_INI'].is_symlink())
+        self.assertFalse(self.p['CONN_WORK_INI'].exists())
+        self.assertFalse((self.p['BACKUPS'] / 'originals/carplay-conn.ini').exists())   # a working copy, not a system original
+        # With nothing else installed, this link alone must not take the "Already uninstalled" early exit.
+        target = self.root / 'saved-conn.ini'
+        target.write_text('saved manual ini\n')
+        self.p['CONN_WORK_INI'].symlink_to(target)
+        out = self.run_script('uninstall')
+        self.assertIn('SUCCESS: uninstall completed', out)
+        self.assertNotIn('Already uninstalled', out)
+        self.assertFalse(self.p['CONN_WORK_INI'].is_symlink())
+        # A regular file at that path is never removed; a settings folder avoids the early "already" exit for this check.
+        self.p['CONN_WORK_INI'].write_text('ordinary working copy\n')
+        self.p['SETTINGS'].mkdir()
+        out = self.run_script('uninstall')
+        self.assertIn('SUCCESS: uninstall completed', out)
+        self.assertEqual(self.p['CONN_WORK_INI'].read_text(), 'ordinary working copy\n')
 
     def test_uninstall_keep_config(self):
         self.install_with_switches()
@@ -1343,6 +1388,20 @@ class ClusterTest(Base):
         self.hud_only('kombi=1', '--cluster', 'both')
         self.assertEqual(self.rghook(), 'librghook-both.so')
         self.assertEqual(self.cluster(), 'both')
+
+    def test_existing_cluster_is_the_default_on_an_update(self):
+        self.run_script('install', '--cluster', 'both', TEST_PROBE='kombi=0 refused or unreachable')
+        # A HUD-only update moves the old settings away: the value read before that must survive and beat the new probe.
+        out = self.run_script('install', '--kind', 'id6', '--mode', 'hud', TEST_PROBE='kombi=0 refused or unreachable')
+        self.assertIn('Cluster: both (kept from the existing installation)', out)
+        self.assertNotIn('no Ethernet KOMBI', out)
+        self.assertEqual(self.cluster(), 'both')
+        self.assertEqual(self.rghook(), 'librghook-both.so')
+        out = self.run_script('install', '--kind', 'id6', '--mode', 'hud', '--cluster', 'most', TEST_PROBE='kombi=1')
+        self.assertIn('Cluster: most (--cluster)', out)
+        self.assertNotIn('Ethernet KOMBI found', out)
+        self.assertEqual(self.cluster(), 'most')
+        self.assertEqual(self.rghook(), 'librghook-most.so')
 
     def test_dry_run_writes_nothing(self):
         out = self.run_script('install', '--dry-run', TEST_PROBE='kombi=1')

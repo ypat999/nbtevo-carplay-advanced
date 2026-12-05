@@ -47,7 +47,7 @@ def main():
     texts = ast.literal_eval(re.search(r'TEXTS = (\{.*?\n\})', src, re.S).group(1))
     cpp = (ROOT / 'src' / 'cpm.cpp').read_text()
     opt = [(int(a), int(m), f) for f, a, m in re.findall(r'\{ "(\w+)", (\d+), (\d+), "[^"]*", false \}', cpp)]
-    sens = [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), \d+, "\w+"(?:, 0)? \}', cpp)]  # kSens, kColours
+    sens = [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), \d+, "[^"]*"(?:, 0)? \}', cpp)]  # kSens, kColours, kOutlines
     sens += [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), "\w+", "[^"]*" \}', cpp)]  # kCars (hud_car words)
     commands = {int(a) for a in re.findall(r'kAct\w* = (\d+)', cpp)}  # command buttons: kActRestart, kActRestartCarPlay, ...
     handled = {a for a, _, _ in opt} | {a for a, _ in sens} | commands

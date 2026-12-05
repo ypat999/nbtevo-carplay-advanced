@@ -393,9 +393,12 @@ static u32 rg_component(u8 *o) {
   k += tlv16(in + k, 8, lcap);
   return tlv(o, 30, in, k);
 }
-/* msg = control message (40 40 len id params); returns new length (written to out) */
-static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
+/* msg = control message (40 40 len id params); returns new length (written to out), 0 when cap is too small. The caller then sends
+   the identification unchanged: a phone with a different/huge identification must not make mm-ipod overwrite its buffers. */
+static u32 patch_ident(const u8 *msg, u32 n, u8 *out, u32 cap) {
   u32 o = 6, i = 6, have = 0;
+  if (cap < 6 || n < 6)
+    return 0;
   memcpy(out, msg, 6);
   while (i + 4 <= n) {
     u32 ln = be16(msg + i), id = be16(msg + i + 2);
@@ -403,32 +406,49 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
       break;
     if (id == 30)
       have = 1;
+    u32 add = 0;
+    const u16 *a = 0;
+    u32 na = 0;
+    static const u16 snd[] = { 0x5200, 0x5203 }, rcv[] = { 0x5201, 0x5202, 0x5204 };
     if (id == 6 || id == 7) {
-      static const u16 snd[] = { 0x5200, 0x5203 }, rcv[] = { 0x5201, 0x5202, 0x5204 };
-      const u16 *a = id == 6 ? snd : rcv;
-      u32 na = id == 6 ? 2 : 3;
-      memcpy(out + o, msg + i, ln);
-      u32 add = 0;
+      a = id == 6 ? snd : rcv;
+      na = id == 6 ? 2 : 3;
+      for (u32 j = 0; j < na; j++) {
+        u32 dup = 0;
+        for (u32 q = 4; q + 1 < ln; q += 2)
+          if (be16(msg + i + q) == a[j])
+            dup = 1;
+        if (!dup)
+          add += 2;
+      }
+    }
+    if (o + ln + add > cap)
+      return 0;
+    memcpy(out + o, msg + i, ln);
+    if (add) {
+      u32 at = ln;
       for (u32 j = 0; j < na; j++) {
         u32 dup = 0;
         for (u32 q = 4; q + 1 < ln; q += 2)
           if (be16(msg + i + q) == a[j])
             dup = 1;
         if (!dup) {
-          wbe16(out + o + ln + add, a[j]);
-          add += 2;
+          wbe16(out + o + at, a[j]);
+          at += 2;
         }
       }
       wbe16(out + o, ln + add);
-      o += ln + add;
-    } else {
-      memcpy(out + o, msg + i, ln);
-      o += ln;
     }
+    o += ln + add;
     i += ln;
   }
-  if (!have)
+  if (i != n)
+    return 0;  /* a malformed trailing TLV: leave the whole message as it is */
+  if (!have) {
+    if (o + 128 > cap)  /* rg_component's largest form is 72 bytes */
+      return 0;
     o += rg_component(out + o);
+  }
   wbe16(out + 2, o);
   return o;
 }
@@ -1051,27 +1071,46 @@ static void fix_packet(u8 *pk, u32 n) {
   if (n > 9)
     pk[n - 1] = checksum(pk + 9, n - 10);
 }
+static u8 inject_pk[80];
+static u32 inject_n, inject_w;  /* a partly written request: the next call continues at inject_w, never from the header again */
 static void inject_start(void) {
-  u8 m[64], pk[80];
+  u8 m[64];
   u32 k = 6;
-  k += tlv16(m + k, 0, RG_COMP_ID);
-  k += tlv(m + k, 1, 0, 0);
-  k += tlv(m + k, 2, 0, 0);
-  k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
-  m[0] = 0x40;
-  m[1] = 0x40;
-  wbe16(m + 2, k);
-  wbe16(m + 4, 0x5200);
-  pk[0] = 0xff;
-  pk[1] = 0x5a;
-  pk[4] = ACK;
-  pk[5] = (u8)(last_out_seq + 1);
-  pk[6] = (u8)last_in_seq;
-  pk[7] = (u8)ctl_sess;
-  memcpy(pk + 9, m, k);
-  fix_packet(pk, 9 + k + 1);
-  r_write(transport_fd, pk, 9 + k + 1);
-  cap_hex("OUTRG", 0x5200, m, k);
+  if (!inject_w) {
+    k += tlv16(m + k, 0, RG_COMP_ID);
+    k += tlv(m + k, 1, 0, 0);
+    k += tlv(m + k, 2, 0, 0);
+    k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
+    m[0] = 0x40;
+    m[1] = 0x40;
+    wbe16(m + 2, k);
+    wbe16(m + 4, 0x5200);
+    inject_pk[0] = 0xff;
+    inject_pk[1] = 0x5a;
+    inject_pk[4] = ACK;
+    inject_pk[5] = (u8)(last_out_seq + 1);
+    inject_pk[6] = (u8)last_in_seq;
+    inject_pk[7] = (u8)ctl_sess;
+    memcpy(inject_pk + 9, m, k);
+    fix_packet(inject_pk, 9 + k + 1);
+    inject_n = 9 + k + 1;
+  }
+  /* A failed/partial write must not advance the sequence or mark the request sent: packet_done() retries on the next incoming
+     message, and the driver's following packets keep the same delta until the phone actually got this one. */
+  for (int tries = 0; inject_w < inject_n && tries < 500; tries++) {
+    long r = r_write(transport_fd, inject_pk + inject_w, inject_n - inject_w);
+    if (r > 0)
+      inject_w += (u32)r;
+    else
+      usleep(2000);
+  }
+  if (inject_w < inject_n) {
+    log_text("inject StartRouteGuidanceUpdates: transport stalled, will retry\n");
+    return;
+  }
+  inject_w = inject_n = 0;
+  k = be16(inject_pk + 11) - 6;  /* for cap_hex: the control parameters after the 6-byte message header */
+  cap_hex("OUTRG", 0x5200, inject_pk + 15, k);
   last_out_seq = (last_out_seq + 1) & 0xff;
   delta = (delta + 1) & 0xff;
   injected = 1;
@@ -1125,6 +1164,13 @@ long write(int fd, const void *pv, size_t n) {
     return r_write(fd, pv, n);
   if (n > sizeof out_buf - 2048) { /* not seen: as it is (after a header kept from the last write) */
     lock();
+    if (inject_w) {
+      inject_start();
+      if (inject_w) {
+        unlock();
+        return -1;
+      }
+    }
     if (out_hold_len)
       r_write(fd, out_hold, out_hold_len);
     out_left = out_hold_len = 0;
@@ -1132,6 +1178,13 @@ long write(int fd, const void *pv, size_t n) {
     return r_write(fd, pv, n);
   }
   lock();
+  if (inject_w) {  /* finish the request before any driver packet can follow its partial bytes */
+    inject_start();
+    if (inject_w) {
+      unlock();
+      return -1;  /* nothing of the driver's packet was sent: it writes the same bytes again */
+    }
+  }
   u32 left0 = out_left, hold0 = out_hold_len, m = (u32)n;
   u8 hold_was[sizeof out_hold];
   memcpy(hold_was, out_hold, hold0);
@@ -1167,6 +1220,7 @@ long write(int fd, const void *pv, size_t n) {
         if (pk[4] & SYN) {
           delta = 0;
           injected = 0;
+          inject_w = inject_n = 0;
           ident_ok = auth_ok = 0;
         } else {
           pk[5] = (u8)(pk[5] + delta);
@@ -1186,6 +1240,7 @@ long write(int fd, const void *pv, size_t n) {
       if (pk[4] & SYN) {
         delta = 0;
         injected = 0;
+        inject_w = inject_n = 0;
         ctl_sess = -1;
         ident_ok = auth_ok = 0;
         for (u32 q = 9 + 10; q + 3 <= ln - 1; q += 3)
@@ -1202,13 +1257,22 @@ long write(int fd, const void *pv, size_t n) {
             ml = ln - 10;
           if (rg_capture_on())
             cap_hex("IDORIG", 0x1D01, pk + 9, ml);
-          u32 nm = patch_ident(pk + 9, ml, mb);
-          memcpy(pk + 9, mb, nm);
-          if (rg_capture_on())
-            cap_hex("IDPATCH", 0x1D01, mb, nm);
-          nl = 9 + nm + 1;
-          char b[96];
-          snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes\n", ml, nm);
+          u32 nm = patch_ident(pk + 9, ml, mb, sizeof mb);
+          if (nm && o + 9 + nm + 1 <= sizeof out_buf) {
+            memcpy(pk + 9, mb, nm);
+            if (rg_capture_on())
+              cap_hex("IDPATCH", 0x1D01, mb, nm);
+            nl = 9 + nm + 1;
+          } else {
+            nm = 0;  /* too large for the temporary or the output buffer: forward the original */
+            if (rg_capture_on())
+              cap_hex("IDORIG-UNCHANGED", 0x1D01, pk + 9, ml);
+          }
+          char b[112];
+          if (nm)
+            snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes\n", ml, nm);
+          else
+            snprintf(b, sizeof b, "IdentificationInformation left unchanged (%u bytes, too large or malformed)\n", ml);
           log_text(b);
         }
         if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40)

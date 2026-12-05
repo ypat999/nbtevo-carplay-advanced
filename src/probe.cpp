@@ -125,9 +125,7 @@ void clearMost(const char *pid) {
   if (!names(RG_MOST_MARKER, pid))
     return;
   hud::g_log = logLine;
-  hud::readInst();  // the terminals and handles the sender drew with
-  hud::readTx();    // and its transmission type (hud_tx, or the kept hud_tx_found; issue #41)
-  hud::loadKept();
+  hud::prepareClear();  // hud_car / hud_inst, the 6WB handles, hud_tx and the kept maps the sender used
   char m[160];
   bool ok = false;
   if (hud::dsiOpen()) {
