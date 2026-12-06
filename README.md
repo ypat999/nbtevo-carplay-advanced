@@ -113,7 +113,9 @@ A turn-by-turn-only install (`--hud`) starts long after the BMW navigation's set
 Street names in other scripts: on a 6WB, a name that Latin-1 cannot hold (Chinese, Cyrillic, Korean) goes in UTF-16, then UTF-8 if
 the cluster refuses that, then with the letters it cannot show left out (never "?"); a Korean name a cluster refuses is sent in Latin
 letters. When the iPhone gives no road name (some apps, short test drives), the street line shows the maneuver's own description
-(`hud_street road`: road names only). While another part of the car draws over the HUD (a speed camera warning), CarPlay waits and
+(`hud_street road`: road names only). Only the current maneuver is shown: there is no second-turn card or step distance. While the
+lane strip is displayed, the street text is hidden to leave the lower guidance area to the lanes and returns when they disappear;
+the arrow and distance stay visible. While another part of the car draws over the HUD (a speed camera warning), CarPlay waits and
 draws its picture again once it is done; a short "no route" from the iPhone (after a reroute) no longer clears the picture.
 
 **On the KOMBI** the street is fitted to the windscreen HUD's width (shortened with USPS abbreviations, `kombi_road_max` /
@@ -122,9 +124,10 @@ gaps, and a maneuver without a distance shows "0 m".
 
 **HUD effects** (MOST, menu *HUD effects*): the maneuver fills up with the effect colour toward the turn and / or blinks near it. The
 start marker never fills or blinks. **Arrow outline** sets the 6WB outline around every filled polygon: None draws filled shapes
-only, while 1 / 2 / 3 / 6 px keep the outline thinner or at the previous default. It is stored as `hud_linewidth` and read when the
-HUD starts; other widths from 0 to 20 can be written to that file directly. On a second HUD terminal (82/02) the width is scaled with
-its smaller picture box; `hud_linewidth_2` overrides that width (0–20, or the same value as the cluster when set to `full`).
+only, and 1 / 2 / 3 / 6 px are selectable. **2 px is the default when `hud_linewidth` does not exist**; a value already saved by the
+menu or by hand (including the old 6 px) is not overwritten. The setting is read when the HUD starts; other widths from 0 to 20 can
+be written to that file directly. On a second HUD terminal (82/02) the width is scaled with its smaller picture box, so the new
+default 2 becomes about 1 px there; `hud_linewidth_2` overrides that width (0–20, or the same value as the cluster when set to `full`).
 
 The pictures as the plugin draws them (white = the way to go, grey = context). They are built by the plugin's own code from
 [Mapbox's drawings](https://github.com/mapbox/mapbox-navigation-ios/tree/v0.40.0/MapboxNavigation) (ISC licence, see NOTICE):
@@ -132,6 +135,11 @@ The pictures as the plugin draws them (white = the way to go, grey = context). T
 ![Maneuver pictures](docs/hud-maneuvers.svg)
 
 ![Lane strips](docs/hud-lanes.svg)
+
+![Single-step HUD scenarios](docs/hud-single-step-scenarios.png)
+
+The scenario sheet can be regenerated with `python3 tools/hud_scenario_previews.py` (Pillow and a C++ host compiler). Its maneuver and
+lane polygons are the real HUD shapes; text placement illustrates the information hierarchy, not the cluster's measured text coordinates.
 
 The BMW navigation always wins: while it guides, the CarPlay directions step aside.
 
@@ -221,6 +229,31 @@ Options: `--hud` / `--full` (turn-by-turn only, or everything), `--cluster most|
 what the installer detects or the recorded choice), `--yes` (no questions), `--host user@address`, `--help`. A reinstall keeps the
 recorded cluster choice; an explicit `--cluster` overrides it. `status` inspects the installed variant (full or HUD-only), and
 uninstall also removes Connectivity's generated working-ini link.
+
+### Update from USB (HUD-only)
+
+A HUD-only install can be updated without a computer. Build the package and extract the zip to a FAT32 USB stick's root:
+
+```bash
+./build.sh usb-package     # build the ARM libraries, then dist/CPA_own_v<version>/ and .zip
+```
+
+The stick should contain one `CPA_own_v<version>/` folder with `VERSION.txt`, `carplay-advanced.sh` and `plugin/` (an extra nested
+copy of the same folder is also found). Keep CarPlay connected, then open **CarPlay Advanced Settings → Install update from USB**.
+The installer copies the package to persistent storage, runs its HUD-only transactional install and writes
+`cpa_<time>_update.log` to the stick. Do not remove the stick or power off during the update. On failure no success check is shown;
+the update/USB logs are the first thing to inspect. **Copy logs to USB** exports the rghook/menu/USB/update logs; **Restart head unit**
+uses the same reboot helper as the computer installer, waits for another USB run and for an external/SSH installer lock (up to
+90 s), and refuses to reboot if that install is still active or its lock has no PID.
+
+USB update intentionally supports only HUD-only: a full install still needs the computer-side HMI checks. It does **not** force
+iDrive 6 or the fork's 6WB defaults. Existing `hud_*` settings, including `hud_car`, `hud_tx`, `hud_tx_found`, `hud_linewidth`,
+`hud_linewidth_2`, boxes and learned handle maps, are kept by the installer, as are `cluster`, touchpad settings and `hud_texts_seen`.
+
+If an old 6WB fork still shows a USB row after switching to this repository, that row is defined by the old `libCarPlayMenu.so` /
+XML or a cached HMI plugin, not by `CPA_own_v*` files on the stick. Reinstall this repository's full or HUD-only package and restart
+the head unit; if it remains, inspect `/var/opt/hmi/data/rw/Plugins/CarPlayMenu` and run `sh carplay-advanced.sh status`. Stale USB
+requests and dead locks are cleared at boot, but logs/backups and the USB packages are left untouched.
 
 What changes on the head unit: the plugin folder, the settings folder, and **one line** in the boot script (removed again by
 uninstall). Everything else happens at run time and is gone after a restart once the plugin is removed.

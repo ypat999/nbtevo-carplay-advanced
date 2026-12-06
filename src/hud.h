@@ -740,7 +740,7 @@ void readTx() {
 // (hud_probe.sh colours in daylight). Without the file the effect colour is the same day and night.
 int g_fxDay = -1;
 u8 g_fillDim = 3;  // the context tone: grey (F54; 0x0A, the first choice, is transparent there); hud_mono draws everything in kFill
-u32 g_lw = 6;      // 6WB outline width (hud_linewidth, read in chooseBox): 0 = no closed outline; the menu offers 0/1/2/3/6
+u32 g_lw = 2;      // 6WB outline width (hud_linewidth, read in chooseBox): 0 = no closed outline; the menu offers 0/1/2/3/6
 int g_lw2 = -1;    // copies' outline width (hud_linewidth_2): -1 = scale g_lw with their picture box
 // Test switches (files in the settings folder, read when the HUD starts; all off by default, the drawing without them is unchanged):
 //   hud_convex   the convex pieces of before instead of whole polygons. Whole polygons (hudshapes.h mergePieces, a few calls a picture
@@ -957,7 +957,7 @@ void chooseBox() {
     g_fxColour = (u8)col;
   if (readNums("hud_colour_day", &day, 1) == 1 && day < 20)
     g_fxDay = (int)day;
-  g_lw = 6;  // the 6WB outlines: the menu's Arrow outline (hud_linewidth), 0 = filled polygons only
+  g_lw = 2;  // the 6WB outlines: the menu's Arrow outline (hud_linewidth), 0 = filled polygons only; saved values override this default
   u32 lw = 0;
   if (readNums("hud_linewidth", &lw, 1) == 1 && lw <= 20) {
     g_lw = lw;
@@ -1792,6 +1792,9 @@ bool g_shown, g_fresh = true;
 u16 g_visible = 6;  // hBufB (a constant: no static initialiser in the plugin)
 u32 g_lastType = ~0u, g_lastIndex = ~0u;
 int g_lastAngle, g_lastJ;
+bool g_streetShown = true;  // false while the lane strip uses the lower guidance area; only the current maneuver is shown
+u16 g_streetVisHandle;      // the handle/terminal whose visibility g_streetShown belongs to (a learnt/manual map may change them)
+u8 g_streetVisInst;
 char g_lastRoad[96], g_lastNum[9], g_lastUnit[8];
 
 u16 otherBuf(u16 b) {
@@ -1819,7 +1822,7 @@ void drawPicture(u16 buf, const Guide &g, u32 level, bool high) {
     applyFill(s, level);
   addLanes(s, g.lanes, g.nl, g.side == 1);  // the iPhone's lanes under the arrow, while it shows them
   callH(kRemoveAll, buf);
-  callHB(kSetLineWidth, buf, g_6wb ? (u8)g_lw : 0);  // 6WB: the outlines (menu Arrow outline / hud_linewidth; default 6)
+  callHB(kSetLineWidth, buf, g_6wb ? (u8)g_lw : 0);  // 6WB: the outlines (menu Arrow outline / hud_linewidth; default 2)
   callHB(kSetFillColor, buf, kFill);          // as the BMW navigation does
   u32 tone = 0;
   if (g_concave) {  // whole polygons (always, unless the test switch hud_convex)
@@ -1868,12 +1871,22 @@ void drawManeuver(const Guide &g, const char *dn, const char *du, u32 level = 0)
     u32 t = nowMs();
     g_firstMs = t ? t : 1;
   }
-  if (g_fresh) {
-    callHB(kSetVisibility, hStreet, 1);
-    callHB(kSetVisibility, hDist, 1);
-    callHB(kSetVisibility, hUnit, 1);
-    g_fresh = false;
+  if (g_fresh || hStreet != g_streetVisHandle || g_inst != g_streetVisInst) {
+    g_streetShown = !g.nl;
+    g_streetVisHandle = hStreet;
+    g_streetVisInst = g_inst;
+    callHB(kSetVisibility, hStreet, g_streetShown ? 1 : 0);
+    if (g_fresh) {
+      callHB(kSetVisibility, hDist, 1);
+      callHB(kSetVisibility, hUnit, 1);
+      g_fresh = false;
+    }
+  } else if (g_streetShown == !!g.nl) {
+    // Lane guidance gets the lower area: the road name is secondary and disappears while lanes are shown, then comes back with them.
+    g_streetShown = !g.nl;
+    callHB(kSetVisibility, hStreet, g_streetShown ? 1 : 0);
   }
+  // Keep the hidden text's content current, so showing it again needs only one visibility call.
   setText(hStreet, g.road);
   setText(hDist, dn);
   setText(hUnit, du);

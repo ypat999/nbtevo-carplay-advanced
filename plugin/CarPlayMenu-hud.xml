@@ -49,6 +49,9 @@
     <raAction id="128" />
     <raAction id="147" />
     <raAction id="144" />
+    <raAction id="180" />
+    <raAction id="182" />
+    <raAction id="196" />
   </actions>
   <models>
     <textIdModel id="10" textId="1">
@@ -169,6 +172,18 @@
     <textIdModel id="145" textId="32">
       <synonyms />
     </textIdModel>
+    <raBoolModel id="181" />
+    <raBoolModel id="183" />
+    <raBoolModel id="197" />
+    <textIdModel id="184" textId="40">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="185" textId="41">
+      <synonyms />
+    </textIdModel>
+    <textIdModel id="198" textId="42">
+      <synonyms />
+    </textIdModel>
   </models>
   <events />
   <hmiStates>
@@ -178,6 +193,9 @@
         <button action="80" id="83" model="82" text="" />
         <button action="120" id="123" model="122" text="" />
         <button action="144" id="146" model="145" text="" />
+        <checkbox action="180" id="201" model="181" text="" textModel="184" />
+        <checkbox action="182" id="202" model="183" text="" textModel="185" />
+        <checkbox action="196" id="203" model="197" text="" textModel="198" />
         <button action="40" id="70" model="42" text="" />
         <button action="9" id="25" model="16" text="" />
       </components>

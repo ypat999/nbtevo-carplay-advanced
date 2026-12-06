@@ -106,7 +106,7 @@ class MenuCarType(unittest.TestCase):
         block = block[:block.index('};')]
         rows = [(int(a), int(m), int(w)) for a, m, w in re.findall(r'\{ (\d+), (\d+), (\d+), "[^"]*" \}', block)]
         self.assertEqual(rows, [(154, 159, 0), (155, 160, 1), (156, 161, 2), (157, 162, 3), (158, 163, 6)])
-        self.assertIn('flagNum(kHudLineWidth, 6, 0, 20)', cpm)
+        self.assertIn('flagNum(kHudLineWidth, 2, 0, 20)', cpm)
         self.assertIn('open(kHudLineWidth, O_WRONLY | O_CREAT | O_TRUNC, 0666)', cpm)
         for f in ('CarPlayMenu.xml', 'CarPlayMenu-hud.xml'):
             app = app_of(ROOT / 'plugin' / f)

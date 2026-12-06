@@ -22,14 +22,17 @@ class BootGuard(unittest.TestCase):
         self.pl.mkdir(parents=True)
         (self.pl / 'CarPlayMenu.manifest').write_text('m')
         self.log = self.tmp / 'log'
+        self.shm = self.tmp / 'shm'
+        self.shm.mkdir()
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def boot(self, good=False, hmi_running=False):
+    def boot(self, good=False, hmi_running=False, at_boot=True):
         """One boot: boot.sh, then (good) the plugin deleting boot_pending after its minute. hmi_running: a fake pidin that lists
         HmiMain3D (boot.sh run by the installer on a running unit)."""
-        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log))
+        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log), CPM_SHMEM=str(self.shm),
+                   CPM_AT_BOOT='1' if at_boot else '0')
         if hmi_running:
             bin_ = self.tmp / 'bin'
             bin_.mkdir(exist_ok=True)
@@ -113,6 +116,20 @@ class BootGuard(unittest.TestCase):
         self.assertFalse((self.d / 'boot_pending').exists())
         self.assertFalse(self.safe())
         self.assertTrue(self.enabled())
+
+    def test_usb_state_survives_installer_relink_but_not_boot(self):
+        names = ('carplaymenu-usbreq', 'carplaymenu-usb.result', 'carplaymenu-usb.result.tmp',
+                 'carplaymenu-usb-123.sh', 'carplaymenu-usb.lock')
+        for name in names:
+            (self.shm / name).write_text('123\n' if name.endswith('.lock') else 'active\n')
+        # A live installer relink has no CPM_AT_BOOT. PID 123 is alive on both host and QNX, so even boot cleanup must not clear it.
+        self.boot(at_boot=False, good=True)
+        for name in names:
+            self.assertTrue((self.shm / name).exists(), name)
+        (self.shm / 'carplaymenu-usb.lock').write_text('999999\n')
+        self.boot(at_boot=True, good=True)
+        for name in names:
+            self.assertFalse((self.shm / name).exists(), name)
 
     def test_garbage_count(self):
         (self.d / 'boot_strikes').write_text('x\n')

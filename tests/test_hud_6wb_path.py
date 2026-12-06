@@ -144,8 +144,8 @@ int main() {
     else if (!strcmp(cmd, "detect")) { detectLayout(); layoutLine(); }
     else if (!strcmp(cmd, "retry")) { printf("SWITCHED %d\n", layoutRetry(nowMs())); layoutLine(); }
     else if (!strcmp(cmd, "refused")) { printf("SWITCHED %d\n", refusedSwitch()); layoutLine(); }
-    else if (!strcmp(cmd, "draw")) {
-      static Guide g; memset(&g, 0, sizeof g); g.active = true; g.type = 3; g.nl = 3;
+    else if (!strcmp(cmd, "draw") || !strcmp(cmd, "drawplain")) {
+      static Guide g; memset(&g, 0, sizeof g); g.active = true; g.type = 3; g.nl = strcmp(cmd, "drawplain") ? 3 : 0;
       for (unsigned i = 0; i < 3; i++) { g.lanes[i].status = i == 1 ? 2 : 0; g.lanes[i].hl = 1000; g.lanes[i].na = 1; g.lanes[i].ang[0] = 0; }
       copyS(g.road, sizeof g.road, "Main St");
       drawManeuver(g, "1.5", "km");
@@ -229,6 +229,17 @@ class Hud6wbPath(unittest.TestCase):
         out = self.run_h('model 0', 'refuse 0', 'detect', 'draw', 'refused')
         self.assertEqual(self.line(out, 'SWITCHED'), ['SWITCHED 0'])     # nothing refused (a silent cluster: the summary line says so)
 
+    def test_street_yields_to_lanes_and_returns_afterwards_on_both_terminals(self):
+        out = self.run_h('two', 'layout6wb', 'drawplain', 'drawplain', 'draw', 'draw', 'drawplain')
+        vis = [(i, d[:2], d[2]) for _, i, f, d in self.calls(out) if f == 0x204 and d[:2] in (b'\x00\x1a', b'\x00\x02')]
+        # The first plain draw shows it once; the repeated plain draw changes nothing. Lanes hide it once on both terminals, then the
+        # first draw without lanes shows it again. Text content can still be refreshed while hidden, but no second maneuver is added.
+        self.assertEqual(vis, [(0, b'\x00\x1a', 1), (2, b'\x00\x1a', 1), (0, b'\x00\x1a', 0), (2, b'\x00\x1a', 0),
+                                (0, b'\x00\x1a', 1), (2, b'\x00\x1a', 1)])
+        street_texts = [(i, d) for _, i, f, d in self.calls(out) if f == 0x210 and d[:2] == b'\x00\x1a']
+        self.assertGreaterEqual(len(street_texts), 5)  # current road stays current even while its instance is hidden
+        self.assertEqual(len(vis), 6)                  # repeated lane updates and distance/fill changes do not toggle it again
+
     def test_6wb_plane_shown_with_set_visibility(self):
         out = self.run_h('model 2', 'detect', 'draw')
         c = [(f, d) for _, _, f, d in self.calls(out) if f in (0x20E, 0x204)]
@@ -285,17 +296,20 @@ class Hud6wbPath(unittest.TestCase):
         self.assertEqual({i for _, i, _, _ in self.calls(out)}, {0})
 
     def test_arrow_outline_width_and_none(self):
-        # hud_linewidth / menu Arrow outline: default 6; 0 sends filled polygons only. Invalid values keep the default.
+        # hud_linewidth / menu Arrow outline: default 2; 0 sends filled polygons only. Invalid values keep the default.
         p = Path(self.tmp.name) / 'hud_linewidth'
         try:
             p.unlink(missing_ok=True)
-            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 6'])
-            p.write_text('2\n')
+            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 2'])
+            p.write_text('6\n')  # an existing explicit choice is not migrated to the new default
             out = self.run_h('switches', 'linewidth', 'layout6wb', 'fixed', 'draw')
-            self.assertEqual(self.line(out, 'LINEWIDTH'), ['LINEWIDTH 2'])
+            self.assertEqual(self.line(out, 'LINEWIDTH'), ['LINEWIDTH 6'])
             widths = [d[2] for _, _, f, d in self.calls(out) if f == 0x219]
             self.assertTrue(widths)
-            self.assertEqual(set(widths), {2})
+            self.assertEqual(set(widths), {6})
+            p.write_text('2\n')
+            out = self.run_h('switches', 'linewidth', 'layout6wb', 'fixed', 'draw')
+            self.assertEqual(set(d[2] for _, _, f, d in self.calls(out) if f == 0x219), {2})
             types = [d[4] for _, _, f, d in self.calls(out) if f == 0x21D]
             self.assertIn(3, types)
             self.assertIn(2, types)                                                         # filled and closed outline
@@ -307,17 +321,24 @@ class Hud6wbPath(unittest.TestCase):
             self.assertTrue(types)
             self.assertEqual(set(types), {3})                                               # no second outline item
             p.write_text('99\n')
-            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 6'])
+            self.assertEqual(self.line(self.run_h('switches', 'linewidth'), 'LINEWIDTH'), ['LINEWIDTH 2'])
         finally:
             p.unlink(missing_ok=True)
 
     def test_copies_outline_width_auto_and_override(self):
-        # 82/02's copy scales 6 px with the default 56 px box: round(6 * 56 / 100) = 3; hud_linewidth_2 overrides only the copy.
+        # With no saved width the cluster uses 2 and the default 56 px copy box gets round(2 * 56 / 100) = 1.
+        # An explicit cluster width 6 still scales to 3; hud_linewidth_2 overrides only the copy.
         lw = Path(self.tmp.name) / 'hud_linewidth'
         lw2 = Path(self.tmp.name) / 'hud_linewidth_2'
-        lw.write_text('6\n')
+        lw.unlink(missing_ok=True)
         lw2.unlink(missing_ok=True)
         try:
+            out = self.run_h('model 3', 'two', 'switches', 'detect', 'draw')
+            widths = {i: {d[2] for _, inst, f, d in self.calls(out) if f == 0x219 and inst == i} for i in (0, 2)}
+            self.assertEqual(widths[0], {2})
+            self.assertEqual(widths[2], {1})
+
+            lw.write_text('6\n')
             out = self.run_h('model 3', 'two', 'switches', 'detect', 'draw')
             widths = {i: {d[2] for _, inst, f, d in self.calls(out) if f == 0x219 and inst == i} for i in (0, 2)}
             self.assertEqual(widths[0], {6})

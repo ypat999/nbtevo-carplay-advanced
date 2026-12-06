@@ -26,7 +26,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=1.5.0
+VERSION=2.1.0
 REMOTE_NODE=/net/hu-omap
 STAGE=/fs/sda1/opt/carplay-advanced-upload            # upload folder on hu-omap (runs from a computer), removed afterwards
 SSH_HOST=root@169.254.199.99                          # the head unit over ENET (sshd on hu-jacinto)
@@ -77,14 +77,15 @@ PROBE_HOST=/bin/cat                                   # runs libcpprobe.so as LD
 #         (after a restart, on cars coded for apps) -- no HMI patch.
 # The default follows the generation (id5 -> full, id6 -> hud); --full / --hud choose the other. Both work on both generations.
 KIND=id5
+KIND_REQ=
 MODE=
 MODE_REQ=
 RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so'   # one goes in as librghook.so (see "the cluster")
-FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh"
+FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh usb.sh"
 LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so"
 # HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
 # CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit.
-FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip libCarPlayMenu-hud.so"
+FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh usb.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip libCarPlayMenu-hud.so"
 LIBS_HUD="$RGHOOKS libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
 FILES=$FILES_FULL
 LIBS=$LIBS_FULL
@@ -468,7 +469,7 @@ restart_unit() {
 
 usage() {
     cat <<'EOF'
-CarPlay Advanced Settings installer 1.5.0 (NBT Evo iDrive 5 / iDrive 6)
+CarPlay Advanced Settings installer 2.1.0 (NBT Evo iDrive 5 / iDrive 6)
 Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [options]
   hud-probe             Ask the cluster / HUD what it has (about 40 s, nothing installed or changed): the plugin's HUD state,
                         the HUDTerminal instances, the surfaces and their sizes, the navigation's instance names. Then, on a
@@ -534,14 +535,14 @@ parse_args() {
             SOFTWARE=$2; shift ;;
         --kind)
             [ "$#" -ge 2 ] || die '--kind needs id5 or id6.'
-            case "$2" in id5|id6) KIND=$2 ;; *) die "--kind must be id5 or id6, not '$2'." ;; esac
+            case "$2" in id5|id6) KIND=$2; KIND_REQ=$2 ;; *) die "--kind must be id5 or id6, not '$2'." ;; esac
             shift ;;
         --mode)                                 # on the head unit: the install variant the computer resolved
             [ "$#" -ge 2 ] || die '--mode needs full or hud.'
-            case "$2" in full|hud) MODE=$2 ;; *) die "--mode must be full or hud, not '$2'." ;; esac
+            case "$2" in full|hud) MODE=$2; MODE_REQ=$2 ;; *) die "--mode must be full or hud, not '$2'." ;; esac
             shift ;;
-        --full) MODE_REQ=full ;;                # force the full plugin (menu + everything the build supports)
-        --hud)  MODE_REQ=hud ;;                 # force turn-by-turn HUD route guidance only
+        --full) MODE=full; MODE_REQ=full ;;     # force the full plugin (menu + everything the build supports)
+        --hud)  MODE=hud; MODE_REQ=hud ;;       # force turn-by-turn HUD route guidance only
         --dry-run) DRY_RUN=1 ;;
         --yes|-y) ASSUME_YES=1 ;;
         --restart-hmi) RESTART=1 ;;
@@ -568,10 +569,16 @@ parse_args "$@"
 [ "$KEEP_CONFIG" -eq 0 ] || [ "$ACTION" = uninstall ] || die '--keep-config requires uninstall.'
 [ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || die '--restart-hmi goes with install or uninstall.'
 # On the head unit the computer passes --mode (and --kind); a manual run falls back to the generation's default. From a computer the
-# mode is resolved after the generation is detected, so this initial value is replaced there.
+# mode is resolved after the generation is detected, so this initial value is replaced there. A USB update passes --mode hud, while
+# a direct manual run without it keeps the generation recorded by the previous install (the marker survives the settings move).
+if [ "$(uname -s)" = QNX ] && [ -z "$KIND_REQ" ] && [ -f "$SETTINGS/idrive6" ]; then KIND=id6; fi
 [ -n "$MODE" ] || MODE=$(default_mode)
 # Uninstall cleans every full and HUD shadow link, whatever --mode was passed; it does not install or validate a file set.
 if [ "$ACTION" = uninstall ]; then MODE=full; fi
+if [ "$ACTION" = status ] && [ -z "$MODE_REQ" ] && [ "$(uname -s)" = QNX ]; then
+    # Running directly on the head unit, without the computer's --mode: inspect the installed files, not the generation default.
+    if [ -f "$PLUGIN/hud_only" ]; then MODE=hud; elif [ -d "$PLUGIN" ]; then MODE=full; fi
+fi
 apply_mode
 # iDrive 6, turn-by-turn only: mm-ipod is shadowed by a wrapper that LD_PRELOADs librghook and runs a copy of the original (the plugin
 # makes this at runtime on id5; on id6 there is no menu plugin, so the installer builds it). $SETTINGS holds the switch, the wrapper and
@@ -644,9 +651,9 @@ if [ "$(uname -s)" != QNX ]; then
         grep '<name>CarPlayMenu</name>' "$SRC/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
         grep 'pluginApp' "$SRC/CarPlayMenu.xml" >/dev/null 2>&1 || die 'CarPlayMenu.xml is not an RHMI plugin description.'
         if command -v ksh >/dev/null 2>&1; then
-            for item in boot.sh restart.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
+            for item in boot.sh restart.sh usb.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
         else
-            note 'No ksh on this computer; boot.sh and restart.sh are checked with ksh -n on the head unit only.'
+            note 'No ksh on this computer; boot.sh, restart.sh and usb.sh are checked with ksh -n on the head unit only.'
         fi
         ok "Plugin files in plugin/ checked ($(echo $FILES | wc -w | tr -d ' ') files)."
     fi
@@ -1382,7 +1389,7 @@ HOOKS=$(hook_count)
 case "$HOOKS" in ''|*[!0-9]*) HOOKS=0 ;; esac
 # The hook line. In the car /var (-> /fs/sda1) is a path-manager link the launcher makes after /bin/start_screen.sh runs (HMI
 # ID5_1703-490): boot.sh is looked up on the disk first. An older hook line (e.g. one that only tried /var) is replaced on install.
-LINE="CPM_BOOT=$PLUGIN_DISK/boot.sh; [ -f \$CPM_BOOT ] || CPM_BOOT=$PLUGIN/boot.sh; [ -f \$CPM_BOOT ] && /bin/ksh \$CPM_BOOT > /dev/null 2>&1   # $MARK (carplay-advanced.sh)"
+LINE="CPM_BOOT=$PLUGIN_DISK/boot.sh; [ -f \$CPM_BOOT ] || CPM_BOOT=$PLUGIN/boot.sh; [ -f \$CPM_BOOT ] && CPM_AT_BOOT=1 /bin/ksh \$CPM_BOOT > /dev/null 2>&1   # $MARK (carplay-advanced.sh)"
 HOOK_OLD=0
 if [ "$HOOKS" -eq 1 ]; then
     hook_now=$(grep "$MARK" "$START_SCREEN" 2>/dev/null) || hook_now=
@@ -1624,7 +1631,25 @@ if [ "$ACTION" = status ]; then
     say "HMI: ${hmi_build:-unknown}"
     if [ -d "$PLUGIN" ]; then
         say "Plugin: installed in $PLUGIN"
-        for item in $FILES; do [ -f "$PLUGIN/$item" ] || say "  missing: $item"; done
+    if [ "$ACTION" = status ]; then
+        # The payload uses source names; an installed HUD-only menu is renamed to CarPlayMenu.xml/.so.
+        if [ "$MODE" = hud ]; then
+            status_files=
+            for item in $FILES; do
+                case "$item" in
+                    CarPlayMenu-hud.xml) item=CarPlayMenu.xml ;;
+                    libCarPlayMenu-hud.so) item=libCarPlayMenu.so ;;
+                esac
+                status_files="$status_files $item"
+            done
+        else
+            status_files=$FILES
+        fi
+        for item in $status_files; do [ -f "$PLUGIN/$item" ] || say "  missing: $item"; done
+        if [ "$MODE" = hud ] && [ ! -f "$PLUGIN/hud_only" ]; then
+            say "  note: hud_only marker is absent while --mode hud was requested"
+        fi
+    fi
     else
         say "Plugin: not installed ($PLUGIN)"
     fi
@@ -1741,7 +1766,7 @@ validate_payload() (
     grep '<name>CarPlayMenu</name>' "$PAYLOAD/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
     menu_xml=CarPlayMenu.xml; [ "$MODE" = hud ] && menu_xml=CarPlayMenu-hud.xml
     grep 'pluginApp' "$PAYLOAD/$menu_xml" >/dev/null 2>&1 || die "$menu_xml is not an RHMI plugin description."
-    for item in boot.sh; do
+    for item in boot.sh usb.sh; do
         ksh -n "$PAYLOAD/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."
     done
     [ "$MODE" = full ] && { ksh -n "$PAYLOAD/restart.sh" >/dev/null 2>&1 || die 'restart.sh does not parse with ksh -n.'; } || :
@@ -2146,6 +2171,7 @@ WRAP
                  "$SETTINGS"/carplay-conn.ini "$SETTINGS"/carplay-conn.ours "$SETTINGS"/cluster; do
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
+            [ "$n" != hudcmd ] || continue  # a one-shot hud-probe request, not a setting
             if [ -f "$f" ] && [ ! -L "$f" ]; then
                 copy_verified "$f" "$BACKUP/staged-settings/$n"
                 kept="$kept $n"
@@ -2238,6 +2264,36 @@ if [ -n "$NEW_SS" ]; then
     diff "$NEW_SS" "$START_SCREEN" >/dev/null 2>&1 || die "$START_SCREEN verification failed after the switch."
 fi
 if [ "$ACTION" = uninstall ]; then
+    # The old mm-ipod watcher may still be loaded until CarPlay restarts. Never remove the state or executable copy of a USB task
+    # that is starting/running: its shell may still be reading that file. The next boot clears stale state once nothing is alive.
+    usb_pid_alive() {    # $1: PID; USB_PID_CHECK is for host tests only
+        if [ -n "${USB_PID_CHECK:-}" ]; then "$USB_PID_CHECK" "$1"
+        else kill -0 "$1" 2>/dev/null; fi
+    }
+    usb_busy=0
+    if [ -f "$SHMEM/carplaymenu-usb.lock" ]; then
+        usb_live_pid=
+        read -r usb_live_pid < "$SHMEM/carplaymenu-usb.lock" 2>/dev/null || :
+        case "$usb_live_pid" in
+            ''|*[!0-9]*) usb_busy=1 ;;                   # a starting shell has not written its PID yet: leave it alone
+            *) usb_pid_alive "$usb_live_pid" && usb_busy=1 ;;
+        esac
+    fi
+    for usb_self in "$SHMEM"/carplaymenu-usb-*.sh; do
+        [ -f "$usb_self" ] || continue
+        usb_self_pid=${usb_self##*-}
+        usb_self_pid=${usb_self_pid%.sh}
+        case "$usb_self_pid" in
+            ''|*[!0-9]*) usb_busy=1 ;;
+            *) usb_pid_alive "$usb_self_pid" && usb_busy=1 ;;
+        esac
+    done
+    if [ "$usb_busy" -eq 0 ]; then
+        rm -f "$SHMEM/carplaymenu-usbreq" "$SHMEM/carplaymenu-usb.result" "$SHMEM/carplaymenu-usb.result.tmp" \
+              "$SHMEM/carplaymenu-usb.lock" "$SHMEM/carplaymenu-usb.sh" "$SHMEM"/carplaymenu-usb-*.sh
+    else
+        say 'A USB operation is still running; its request/result/temporary script are left for the next boot cleanup.'
+    fi
     for entry in $SHADOWED; do
         path=${entry#*:}
         [ -n "$path" ] || continue

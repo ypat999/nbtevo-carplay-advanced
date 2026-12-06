@@ -44,6 +44,9 @@ TEXTS = {
     7: 'Two fingers tap to back',
     16: 'Enable rotation as zoom',
     6: 'Restart to apply',
+    40: 'Copy logs to USB',
+    41: 'Install update from USB',
+    42: 'Restart head unit',
 }
 LANGS = ['de', 'en-UK', 'en-US', 'es-ES', 'es-US', 'fr-CA', 'fr-FR', 'it', 'nl-NL', 'pt', 'ru']
 # Chinese head units: simplified (zh-CN, zh: the files tangshijiao's build used, shown in an F35's menu) and traditional (zh-TW)
@@ -86,6 +89,9 @@ ZH_HANS = {
     7: '双指轻点返回',
     16: '启用旋转缩放',
     6: '重启以应用',
+    40: '复制日志到 U 盘',
+    41: '从 U 盘升级',
+    42: '重启车机',
 }
 ZH_HANT = {
     100000: '繁體中文',
@@ -126,6 +132,9 @@ ZH_HANT = {
     7: '雙指輕觸返回',
     16: '啟用旋轉縮放',
     6: '重新啟動以套用',
+    40: '複製日誌到 USB',
+    41: '從 USB 升級',
+    42: '重新啟動車機',
 }
 TRANSLATED = {'zh-CN': ZH_HANS, 'zh': ZH_HANS, 'zh-TW': ZH_HANT}
 

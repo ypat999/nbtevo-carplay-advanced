@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / 'carplay-advanced.sh'
 FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip', 'libCarPlayMenu.so', 'librghook.so',
          'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'libcppinch.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
-         'restart.sh')
+         'restart.sh', 'usb.sh')
 LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'libcppinch.so',
         'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
@@ -166,6 +166,7 @@ class Base(object):
                                       'D=%s\n[ -f $D/hud_guidance ] && ln -sf $D/mm-ipod %s\nexit 0\n'
                                       % (tag.decode(), self.p['SETTINGS'], self.p['MMIPOD']))
         (dest / 'restart.sh').write_text('#!/bin/ksh\nexit 0\n')
+        (dest / 'usb.sh').write_text('#!/bin/ksh\nexit 0\n')
         return dest
 
     def run_script(self, *args, rc=0, **env):
@@ -237,6 +238,44 @@ class InstallTest(Base):
         (self.pl / 'boot.sh').write_text('if [ x ]; then\n')
         self.assertIn('boot.sh does not parse', self.run_script('install', rc=1))
 
+    def test_usb_style_hud_update_keeps_idrive6_without_kind(self):
+        self.run_script('install', '--kind', 'id6', '--mode', 'hud')
+        self.assertEqual((self.p['SETTINGS'] / 'idrive6').read_text().strip(), '1')
+        # usb.sh deliberately passes no --kind and no --hmi: the previous generation must survive the settings move.
+        out = self.run_script('install', '--payload', str(self.pl), '--mode', 'hud', '--yes')
+        self.assertIn('SUCCESS: install completed', out)
+        self.assertEqual((self.p['SETTINGS'] / 'idrive6').read_text().strip(), '1')
+        self.assertIn('iDrive 6', out)
+
+    def test_manual_qnx_install_inherits_id6_before_default_mode(self):
+        self.run_script('install', '--kind', 'id6', '--mode', 'hud')
+        # No --kind/--mode/--hmi: id6 must be known before choosing the default HUD mode. Treating it as id5 would reject this
+        # direct QNX install for lacking the computer-supplied HMI hash; a successful run also proves the default became HUD.
+        out = self.run_script('install', '--payload', str(self.pl), '--yes')
+        self.assertIn('SUCCESS: install completed', out)
+        self.assertEqual((self.p['SETTINGS'] / 'idrive6').read_text().strip(), '1')
+        self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
+
+    def test_explicit_status_mode_wins_over_hud_marker(self):
+        self.run_script('install', '--kind', 'id6', '--mode', 'hud')
+        # A direct QNX status may infer HUD from hud_only, but an explicit --mode/--full/--hud always wins.
+        out = self.run_script('status', '--mode', 'full')
+        self.assertIn('missing: libcppinch.so', out)
+        out = self.run_script('status', '--full')
+        self.assertIn('missing: libcppinch.so', out)
+        for option in ('--mode', 'hud'), ('--hud',):
+            out = self.run_script('status', *option)
+            self.assertNotIn('missing: libcppinch.so', out)
+            self.assertNotIn('hud_only marker is absent', out)
+
+    def test_id6_full_status_without_args_inspects_installed_mode(self):
+        self.run_script('install', '--kind', 'id6', '--mode', 'full')
+        out = self.run_script('status')
+        self.assertNotIn('hud_only marker is absent', out)
+        self.assertNotIn('missing:', out)
+        out = self.run_script('status', '--hud')
+        self.assertIn('hud_only marker is absent', out)
+
     def test_install_hud_only_on_id6(self):
         # iDrive 6, turn-by-turn only: the menu plugin and HMI patches are skipped; only the mm-ipod route-guidance wrapper is built.
         out = self.run_script('install', '--kind', 'id6', '--mode', 'hud')
@@ -281,12 +320,15 @@ class InstallTest(Base):
         self.assertEqual((s / 'hud_guidance').read_text(), '1\n')
         (s / 'hud_guidance').write_bytes(b'')                          # as 1.3.2 left it
         kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
+                'hud_car': '6wb_hud\n', 'hud_tx': '4\n', 'hud_tx_found': '4\n', 'hud_linewidth': '2\n',
+                'hud_linewidth_2': '1\n', 'hud_box_2': '88 12 144 82\n', 'hud_handles_2': '23 26 27 31\n',
                 'kombi_road_max': '16\n', 'kombi_road_ruler': '1',                    # 1.3.5: the KOMBI street's width too
                 'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n',   # 1.5.0: iDrive 6 touchpad, #28
                 'carplay-conn.ini': '[TouchPadInput]\nPrimaryInput=YES\n',            # manual Connectivity working ini + its original
                 'carplay-conn.ours': '[TouchPadInput]\nPrimaryInput=YES\n', 'cluster': 'both\n'}
         for n, v in kept.items():
             (s / n).write_text(v)
+        (s / 'hudcmd').write_text('mini:draw\n')                         # one-shot probe request: never restored
         (s / 'fullscreen').write_text('1')                              # a full install's switch: not part of a turn-by-turn one
         before = set(self.p['BACKUPS'].glob('*'))
         out = self.run_script('install', '--kind', 'id6', '--mode', 'hud')
@@ -302,7 +344,9 @@ class InstallTest(Base):
         for n, v in kept.items():
             self.assertEqual((s / n).read_text(), v, n)
         self.assertFalse((s / 'fullscreen').exists())
+        self.assertFalse((s / 'hudcmd').exists())
         self.assertEqual((new[0] / 'settings' / 'fullscreen').read_text(), '1')
+        self.assertEqual((new[0] / 'settings' / 'hudcmd').read_text(), 'mini:draw\n')
 
     def test_full_update_and_uninstall_leave_no_empty_file(self):
         # the same empty hud_guidance in a full install's settings: copied to <backup>/settings-copy by an update, moved to
@@ -396,6 +440,7 @@ class InstallTest(Base):
         self.assertEqual(ss[0], b'#!/bin/sh ')
         self.assertIn(MARK, ss[1])
         self.assertIn(str(self.p['PLUGIN']).encode() + b'/boot.sh', ss[1])
+        self.assertIn(b'CPM_AT_BOOT=1 /bin/ksh', ss[1])
         self.assertEqual(b'\n'.join(ss[:1] + ss[2:]), START_SCREEN)
         orig = self.p['BACKUPS'] / 'originals'
         self.assertEqual((orig / 'start_screen.sh').read_bytes(), START_SCREEN)
@@ -1275,6 +1320,44 @@ class UninstallStatusTest(Base):
         out = self.run_script('uninstall')
         self.assertIn('SUCCESS: uninstall completed', out)
         self.assertEqual(self.p['CONN_WORK_INI'].read_text(), 'ordinary working copy\n')
+
+    def test_uninstall_preserves_live_usb_self_copy_and_result(self):
+        self.install_with_switches()
+        checker = self.root / 'usb-pid-alive'
+        checker.write_text('#!/bin/sh\n[ "$1" = 4242 ]\n')
+        checker.chmod(0o755)
+        shm = self.p['SHMEM']
+        shm.mkdir(parents=True, exist_ok=True)
+        live = shm / 'carplaymenu-usb-4242.sh'
+        live.write_text('live\n')
+        (shm / 'carplaymenu-usbreq').write_text('USB1 1 copy 1\n')
+        (shm / 'carplaymenu-usb.result').write_text('run copy 1\n')
+        (shm / 'carplaymenu-usb.lock').write_text('4242\n')
+        stale = shm / 'carplaymenu-usb-999999.sh'
+        stale.write_text('stale\n')
+        out = self.run_script('uninstall', '--keep-config', USB_PID_CHECK=str(checker))
+        self.assertIn('USB operation is still running', out)
+        self.assertTrue(live.exists())
+        self.assertTrue((shm / 'carplaymenu-usbreq').exists())
+        self.assertTrue((shm / 'carplaymenu-usb.result').exists())
+        self.assertTrue(stale.exists())          # one live task protects the whole transient set; boot cleans the stale one later
+
+    def test_uninstall_without_live_usb_task_clears_transients(self):
+        self.install_with_switches()
+        checker = self.root / 'usb-pid-dead'
+        checker.write_text('#!/bin/sh\nexit 1\n')
+        checker.chmod(0o755)
+        shm = self.p['SHMEM']
+        shm.mkdir(parents=True, exist_ok=True)
+        for name in ('carplaymenu-usbreq', 'carplaymenu-usb.result', 'carplaymenu-usb.result.tmp',
+                     'carplaymenu-usb.sh', 'carplaymenu-usb-999999.sh'):
+            (shm / name).write_text('stale\n')
+        (shm / 'carplaymenu-usb.lock').write_text('999999\n')
+        out = self.run_script('uninstall', '--keep-config', USB_PID_CHECK=str(checker))
+        self.assertNotIn('USB operation is still running', out)
+        for name in ('carplaymenu-usbreq', 'carplaymenu-usb.result', 'carplaymenu-usb.result.tmp',
+                     'carplaymenu-usb.sh', 'carplaymenu-usb-999999.sh', 'carplaymenu-usb.lock'):
+            self.assertFalse((shm / name).exists(), name)
 
     def test_uninstall_keep_config(self):
         self.install_with_switches()

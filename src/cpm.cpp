@@ -17,7 +17,7 @@
 //       84 / 85  Fill toward the turn       hud_fill (hud.h): the maneuver fills with the effect colour over the last 300 m
 //       88 / 89  Blink near the turn        hud_blink: it blinks route colour <-> effect colour in the last fifth
 //       Effect colour                       96-98 / 99-101: Orange / Grey / White = hud_colour 5 / 3 / 4 (F54 palette at night)
-//       Arrow outline                       154-158 / 159-163: None / 1 / 2 / 3 / 6 px = hud_linewidth (6WB outlines; default 6)
+//       Arrow outline                       154-158 / 159-163: None / 1 / 2 / 3 / 6 px = hud_linewidth (6WB outlines; default 2)
 //       108 / 109 HUD debug log
 //     120 > Car and HUD type (main menu, 1.4.2) 124-128 / 129-133: Automatic / BMW 6WA cluster / BMW 6WB cluster / BMW 6WB cluster + HUD /
 //                                           MINI = hud_car auto / 6wa / 6wb / 6wb_hud / mini (1.4.0; hud.h readCar: the layout, the
@@ -268,7 +268,7 @@ int colourLevel() {
 }
 
 // "HUD effects > Arrow outline": the 6WB polygons' closed outline, hud_linewidth (hud.h). 0 sends only the filled polygon; the
-// default 6 is what this branch has always used. Other values 0..20 are accepted in the file (as the later 6wb fork's switch).
+// default is 2 (thinner than the old 6). Existing saved values, including 6, are kept. Other values 0..20 are accepted in the file.
 struct Outline {
   unsigned action, model;
   u32 width;
@@ -282,7 +282,7 @@ const Outline kOutlines[kOutlineN] = { { 154, 159, 0, "None" },
                                       { 158, 163, 6, "6 px" } };
 const char *const kHudLineWidth = "/var/opt/hmi/data/rw/carplaymenu/hud_linewidth";
 int outlineLevel() {
-  u32 w = flagNum(kHudLineWidth, 6, 0, 20);
+  u32 w = flagNum(kHudLineWidth, 2, 0, 20);
   for (int k = 0; k < kOutlineN; k++)
     if (kOutlines[k].width == w)
       return k;
@@ -2108,6 +2108,132 @@ bool onRestartCarPlay(void *, const bmw::Parcel &) {
   return true;
 }
 
+// USB log copy / update / head-unit restart. The menu asks librghook in mm-ipod first (it can write the stick and run the installer
+// where the HMI may not); if no CarPlay session takes the request within 3 s, usb.sh is started from the HMI. usb.sh owns the
+// result file and lock. IDs 180-185/196-198 are kept apart from the arrow-outline radio page (151-168).
+namespace usb {
+const unsigned kActCopy = 180, kModelCopy = 181, kActUpdate = 182, kModelUpdate = 183;
+const unsigned kActReboot = 196, kModelReboot = 197;
+const char *const kScript = "/var/opt/hmi/data/rw/Plugins/CarPlayMenu/usb.sh";
+const char *const kReq = "/dev/shmem/carplaymenu-usbreq";
+const char *const kRes = "/dev/shmem/carplaymenu-usb.result";
+volatile int g_busy;
+unsigned g_reqid;
+int result(char *line, unsigned cap, const char *act, unsigned reqid) {
+  int fd = open(kRes, 0);
+  if (fd < 0)
+    return 0;
+  long n = read(fd, line, cap - 1);
+  close(fd);
+  if (n <= 0)
+    return 0;
+  line[n] = 0;
+  for (long i = 0; i < n; i++)
+    if (line[i] == '\n')
+      line[i] = 0;
+  char state = line[0];
+  const char *p = line;
+  while (*p && *p != ' ')  // run / ok / fail, not just their first letter
+    p++;
+  while (*p == ' ')
+    p++;
+  const char *a = act;
+  while (*a && *p == *a) {
+    a++;
+    p++;
+  }
+  if (*a || *p != ' ')
+    return 0;
+  p++;
+  unsigned seen_id = 0;
+  if (*p < '0' || *p > '9')
+    return 0;
+  while (*p >= '0' && *p <= '9')
+    seen_id = seen_id * 10 + (unsigned)(*p++ - '0');
+  if (seen_id != reqid)
+    return 0;
+  return state == 'r' ? 1 : state == 'o' ? 2 : state == 'f' ? 3 : 0;
+}
+const char *const kActs[3] = {"copy", "update", "reboot"};
+const unsigned kModels[3] = {kModelCopy, kModelUpdate, kModelReboot};
+void *thread(void *a) {
+  int kind = (int)(long)a;
+  const char *act = kActs[kind];
+  unsigned model = kModels[kind];
+  char m[220], line[180];
+  if (!g_reqid)
+    g_reqid = hud::nowMs();  // do not restart at 0 after an HMI restart: an old result could otherwise match this action/id
+  unsigned reqid = __atomic_add_fetch(&g_reqid, 1, __ATOMIC_RELAXED);
+  char r[64];
+  int k = snprintf(r, sizeof r, "USB1 %u %s %u\n", hud::nowMs(), act, reqid);
+  int fd = open(kReq, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd >= 0) {
+    write(fd, r, (unsigned long)k);
+    close(fd);
+  }
+  int st = 0;
+  for (int t = 0; t < 15 && !(st = result(line, sizeof line, act, reqid)); t++)
+    usleep(200000);
+  bool request_left = false;
+  if (!st) {
+    // A successful unlink means no mm-ipod took the request. If mm-ipod won it but has not written "run" yet, do not start a
+    // second usb.sh: its busy/fail result could race the operation already starting.
+    request_left = unlink(kReq) == 0;
+    usleep(400000);
+    st = result(line, sizeof line, act, reqid);
+  }
+  if (!st && request_left) {
+    char id[16];
+    snprintf(id, sizeof id, "%u", reqid);
+    int pid = flagGet(kScript) ? spawnl(3 /* P_NOWAITO */, "/bin/ksh", "ksh", kScript, act, "hmi", id, (char *)0) : -1;
+    snprintf(m, sizeof m, "CarPlayMenu: USB %s: not taken by mm-ipod (no CarPlay session?): usb.sh started here (pid %d)", act, pid);
+    logLine(m);
+    if (pid == -1) {
+      logLine(flagGet(kScript) ? "CarPlayMenu: USB: usb.sh could not be started" : "CarPlayMenu: USB: usb.sh is not in the plugin folder");
+      logLine("CarPlayMenu: USB: connect CarPlay so mm-ipod can run it, then press again");
+      g_busy = 0;
+      return 0;
+    }
+  } else
+    logLine("CarPlayMenu: USB: usb.sh started by mm-ipod");
+  // copy gets 2 minutes; update and a reboot waiting for another run get 3 minutes.
+  for (unsigned t = 0, end = kind == 0 ? 1200u : 1800u; t < end; t++) {
+    st = result(line, sizeof line, act, reqid);
+    if (st >= 2)
+      break;
+    usleep(100000);
+  }
+  snprintf(m, sizeof m, "CarPlayMenu: USB %s: %s", act, st >= 2 ? line : "no final answer from usb.sh");
+  logLine(m);
+  if (st == 2 && g_app) {
+    g_app->updateModel(model, true);
+    usleep(5000000);
+    g_app->updateModel(model, false);
+  }
+  g_busy = 0;
+  return 0;
+}
+bool start(int kind) {
+  if (g_app)
+    g_app->updateModel(kModels[kind], false);
+  if (__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQ_REL)) {
+    logLine("CarPlayMenu: USB: busy with the last one");
+    return true;
+  }
+  logLine(kind == 1 ? "CarPlayMenu: Install update from USB" : kind == 2 ? "CarPlayMenu: Restart head unit" : "CarPlayMenu: Copy logs to USB");
+  int t;
+  if (pthread_create(&t, 0, thread, (void *)(long)kind) != 0) {
+    g_busy = 0;
+    logLine("CarPlayMenu: USB: thread failed");
+  } else
+    pthread_detach(t);
+  return true;
+}
+bool onCopy(void *, const bmw::Parcel &) { return start(0); }
+bool onUpdate(void *, const bmw::Parcel &) { return start(1); }
+bool onReboot(void *, const bmw::Parcel &) { return start(2); }
+}  // namespace usb
+
 // own vtable: a copy of bmw::PluginApp's vtable with onInit replaced.
 enum {
   kSlotOnInit = 22,
@@ -2160,6 +2286,16 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = onRestartCarPlay;
     self->addHandler(kActRestartCarPlay, d);
   }
+  {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = usb::onCopy;
+    self->addHandler(usb::kActCopy, d);
+    d.stub = usb::onUpdate;
+    self->addHandler(usb::kActUpdate, d);
+    d.stub = usb::onReboot;
+    self->addHandler(usb::kActReboot, d);
+  }
   {  // both menus (1.5.0: the HUD-only install has restart.sh too, for the touchpad's carplay.ini)
     bmw::ActionDelegate r;
     r.object = self;
@@ -2182,6 +2318,9 @@ bool appOnInit(bmw::PluginApp *self) {
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);
+  self->updateModel(usb::kModelCopy, false);
+  self->updateModel(usb::kModelUpdate, false);
+  self->updateModel(usb::kModelReboot, false);
   logLine("CarPlayMenu: onInit, handlers registered");
   return ok;
 }

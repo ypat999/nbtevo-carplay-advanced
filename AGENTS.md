@@ -68,14 +68,16 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/reboot.c` | `libcpreboot.so`: reboots hu-omap (sync + `sysmgr_reboot`). |
 | `src/texts.py` | Menu texts -> `CarPlayMenu_ALL_Texts.zip`. |
 | `src/tilt_006.json`, `src/tilt_1703.json`, `src/tilt_1607.json`, `src/tilt_1903.json`, `src/tilt_1807.json` | The knob tilt patch words per HMI build (address, original word, new word, with the reasoning). |
-| `plugin/` | The installable plugin, prebuilt: manifest, menu XML, texts zip, `boot.sh`, `restart.sh`, eight libraries. |
+| `plugin/` | The installable plugin, prebuilt: manifest, menu XML, texts zip, `boot.sh`, `restart.sh`, `usb.sh`, eight libraries. |
 | `carplay-advanced.sh` | Installer: runs on a computer (installs over SSH) or on the head unit (`--payload`). |
+| `tools/package_usb.py` | Builds `dist/CPA_own_v<version>/` and its zip for the HUD-only USB updater; the version must match `VERSION.txt` and the installer. |
 | `tests/` | Mac-side tests (see [Tests](#tests)). |
 
 ## Build and verify
 
 ```bash
 ./build.sh                                   # clang + ld.lld (LLD= to override) -> plugin/*.so, texts zip
+./build.sh usb-package                       # full build, then dist/CPA_own_v<version>/ and .zip for HUD-only USB updates
 python3 -m unittest discover -s tests        # about 3 minutes; installer tests run under sh and ksh
 ```
 
@@ -178,9 +180,10 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | ... > Blink near the turn | 88 / 89 | `hud_blink` | after restart |
 | ... > HUD debug log | 108 / 109 | `hud_debug` | within 5 s (`hud.h` checks the file; the HUD-only menu's lines go to `/var/iap/rghook.log`): a summary line (layout, host, calls), then the next 600 HUDTerminal messages |
 | ... > Effect colour > (93) Orange / Grey / White | 96-98 / 99-101 | `hud_colour` = 5 / 3 / 4 (no file: 5, Orange) | after restart |
-| ... > Arrow outline > (152) None / 1 / 2 / 3 / 6 px | 154-158 / 159-163; button 151 / model 153 | `hud_linewidth` = 0 / 1 / 2 / 3 / 6 (no file: 6) | after restart (HUD-only: next CarPlay connection) |
+| ... > Arrow outline > (152) None / 1 / 2 / 3 / 6 px | 154-158 / 159-163; button 151 / model 153 | `hud_linewidth` = 0 / 1 / 2 / 3 / 6 (no file: **2**; an existing saved value is kept) | after restart (HUD-only: next CarPlay connection) |
 | Car and HUD type > (121) Automatic / BMW 6WA / BMW 6WB / BMW 6WB + HUD / BMW 6WB, HUD only / MINI | 124-127, 147, 128 / 129-132, 148, 133 | `hud_car` = `auto` / `6wa` / `6wb` / `6wb_hud` / `hud_only` / `mini` | after restart (HUD-only: the next CarPlay session) |
 | Restart CarPlay (20, right under Car and HUD type) | 144 / 145 | - | at once: mm-ipod stopped (cprestart.h), Connectivity's next session reads the switches |
+| Copy logs to USB / Install update from USB / Restart head unit (20) | 180 / 181, 182 / 183, 196 / 197; text models 184 / 185 / 198 and text IDs 40 / 41 / 42 | transient `USB1` request / result | mm-ipod first; HMI fallback after 3 s; `usb.sh` performs the operation |
 | iDrive control > (41) Enable knob tilts | 6 / 17 | `remap_knob` | after restart |
 | ... > Touchpad > (44) Enable touchpad | 7 / 18 | `remap_touchpad` | after restart (HUD-only menu, iDrive 6 only: `carplaymenu/carplay-conn.ini` with `[TouchPadInput]`, 1.5.0) |
 | ... > Touchpad > Tap touchpad as click | 46 / 47 | `tap_click` | at once (hook installed) |
@@ -198,6 +201,16 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 - Build detection (`detectBuild`): the build name in `/opt/hmi/ID5/data/ro/version.txt` picks a `kBuilds` entry. No match: the
   installer's scan in the plugin folder (`build.tab`, `loadBuildTab`) when its `hmi` line is exactly the running version line; else
   **menu only**: nothing is written into the HMI. Log: `/dev/shmem/carplaymenu.log` (`HMI build scanned (build.tab)`).
+- **USB menu actions** (2.1.0): the rows above share the `usb` namespace and one in-flight operation per HMI. The request is
+  `/dev/shmem/carplaymenu-usbreq`: `USB1 <CLOCK_MONOTONIC ms> copy|update|reboot [reqid]`; the optional ID keeps compatibility with
+  old fork requests. librghook's 300 ms restart watch accepts a fresh (<10 s) valid request, unlinks it first and spawns
+  `/bin/ksh <plugin>/usb.sh <action> mm-ipod <reqid>`. The HMI waits 3 s for a matching result and then starts the script itself.
+  `/dev/shmem/carplaymenu-usb.result` is `<run|ok|fail> <action> <reqid> <text>`, replaced atomically; cpm ignores another action or
+  generation and shows a success check for 5 s. `usb.sh` copies itself to a unique `/dev/shmem/carplaymenu-usb-$$.sh` before taking
+  the lock, clears `LD_PRELOAD`, serialises runs with a noclobber PID file, and only removes a lock while it owns it. Reboot waits
+  for another USB run and then up to 90 s for an external installer lock, checking again immediately before appreset; an active or
+  PID-less starting lock refuses the reboot instead of interrupting a transaction. Tests: `test_rghook_usb.py`, `test_usb_sh.py`,
+  `test_cpm_usb.py` and the menu checks.
 
 ## HMI code patches and hooks
 
@@ -653,6 +666,11 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     libsocket.so.3 at run time. After an acknowledgement (or a send without one) it waits CPREBOOT_WAIT (15) s, then sysmgr_reboot as
     before. Without CPREBOOT_HSFZ (the installer's restart) libcpreboot.so does what it did. Why: the 1.4.1 button's sysmgr_reboot
     from the HMI's child did not restart the unit in the car; the app's ECU reset is acknowledged by the unit itself.
+  - **Single-step information hierarchy** (2.1.0 UI adjustment): only the current maneuver is published/drawn; do not add a next-turn
+    card or a second step distance. `drawManeuver` hides `hStreet` while `g.nl > 0` and restores it when the lane strip disappears, on
+    both terminals through the normal call mirror; `g_streetShown` / `g_streetVisHandle` / `g_streetVisInst` avoid repeated visibility
+    calls and reapply it after a map/terminal change. The hidden text is still updated. `docs/hud-single-step-scenarios.png` is an
+    information-hierarchy mock generated by `tools/hud_scenario_previews.py`, not measured text geometry.
   - **Street line and Hangul** (1.3.11, st1ng issue #27, 1903 in Korea; #25): `readGuide` fills the street from maneuver_road,
     then current_road, then maneuver_description (`Guide::roadFrom` 0..3, logged); `hud_street` `road` turns the description off.
     A SetText with Hangul refused within 3 s sets `g_roman` and redraws with Hangul romanized (`romanSyllable`, Revised Romanization
@@ -710,9 +728,15 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     calls sent, answered, picture calls taken, refused`); 20 s without registration or a HUDTerminal host is said once.
   - **6WB plane shown** (1.3.2, `showBuf`): after the swap (20E) the plane shown also gets `SetVisibility` 1 and the other 0, as
     nbt-android-auto's car-verified sender does (it shows 0x1F and hides 0x20 with 204 and never relies on the swap).
-  - **6WB drawing**: every polygon also goes as a closed outline (type 2, item + 0x100) with line width 6. The navigation sets up
+  - **6WB drawing**: every polygon also goes as a closed outline (type 2, item + 0x100), default line width 2 (old installs with no
+    saved file also use 2 now; an explicit `hud_linewidth=6` remains 6). The navigation sets up
     each instance itself at start (line width, line colour, fill colour, fill mode 21C) and its 6WB look is outlines; JayJay's
     visible arrows there were polylines with width 6. Our line width 0 + filled polygons may show nothing under its fill mode.
+    `docs/hud-outline-widths.png`, `docs/hud-outline-copy-widths.png`, `docs/hud-outline-internal-overlap.png` and
+    `docs/hud-outline-lane-overlap.png` are 2D geometry approximations generated by `tools/hud_outline_previews.py` (the lane-overlap
+    sheet was rendered from the same harness separately): compare widths 0/1/2/3/6/9, the copy's automatic 6→3 scaling, and the
+    internal boundaries of unmerged overlapping pieces. Same-colour growth alone does not explain a dark/covered arrow; piece-level
+    internal outlines and draw order are a separate mechanism. These are not firmware colour/join measurements.
   - **Instance names** (BMW navigation `NavNBTEvoController` 006): it creates its instances by name in two back-ends,
     `CIcHudComm_TF1_3` ("Old IC": `TopFrame`, `TopFrame2/3`, `1.GuidingIcon`/`2.GuidingIcon`, `1.DecreasingArrow`,
     `1.LaneGuidance`, `ComingStreet`, `Distance`, `Unit`, `Potentiometer`, `Bargraph3`, `1.JunctionView`) and
@@ -1187,6 +1211,10 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_rgkombi.py` | `librghook-kombi` end to end: iAP2 messages in, KOMBI frames out, marker, switch off, left-over arrow, BMW-route yield (a log file in place of `sloginfo`), a route-state-0 gap kept and one over 8 s cleared, a maneuver's data waited for, `kombi_road_max` and `kombi_road_ruler` |
 | `test_rghook_reroute.py` | `rghook.c` (issue #9): the start marker skipped after a reroute, the distance in each unit, `keep_start_marker`, the cases left as before |
 | `test_rghook_ident.py` | IdentificationInformation expansion capacity / malformed TLVs forwarded unchanged; a partly written StartRouteGuidance packet continued at the same offset, with sequence and delta advanced only after the complete write |
+| `test_rghook_usb.py` | `rg_usb_due`: fresh/stale/malformed requests, action and timestamp capacity, optional reqid, single unlink takeover and spawn argv; the restart-watch polling cadence |
+| `test_usb_sh.py` | real `usb.sh` under sh/ksh: USB discovery, highest valid package, copy logs, update success/failure/SUCCESS contract, self-copy and lock ownership, installer lock (including reboot waiting/refusal), reqid results |
+| `test_cpm_usb.py` | the actual `namespace usb` extracted from cpm.cpp and compiled on the host: request format, run/ok/fail + action/reqid parsing, success model, busy guard, mm-ipod takeover and HMI fallback |
+| `test_usb_package.py` | versioned folder/zip layout and CRC, required updater files, and SHA-256 equality of the built dist zip's installer/plugins with the current working tree |
 
 Not covered on the computer: anything that needs the HMI, Connectivity or MOST (`hud.h`'s DSI client itself, the hooks inside the real
 mm-ipod and its transport (`test_rghook_link.py` drives them through a socket pair), the `spawn` of `sloginfo`, `setprio`).

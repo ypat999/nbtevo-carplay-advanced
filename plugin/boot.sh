@@ -13,9 +13,24 @@ D=${CPM_DIR:-/var/opt/hmi/data/rw/carplaymenu}          # CPM_DIR, CPM_PLUGIN_DI
 [ -d $D ] || D=/fs/sda1/opt/hmi/data/ID5/carplaymenu
 PL=${CPM_PLUGIN_DIR:-${D%/carplaymenu}/Plugins/CarPlayMenu}
 LOG=${CPM_LOG:-/dev/shmem/carplaymenu.log}
+SHM=${CPM_SHMEM:-/dev/shmem}   # CPM_SHMEM is for host tests only
 log() { echo "CarPlayMenu: boot.sh: $*" >> $LOG; }
 on=; for f in fullscreen remap_knob remap_touchpad two_finger media_gestures hud_guidance; do [ -f $D/$f ] && on="$on $f"; done
 log "start, switches in $D:${on:- none}"
+
+# Only the start_screen hook passes CPM_AT_BOOT=1. The installer also runs this script after committing, while a USB update may
+# still be executing from its /dev/shmem self-copy; that relink must not remove the live request, result, lock or script.
+if [ "${CPM_AT_BOOT:-0}" = 1 ]; then
+  # A request/result from before this boot must not launch an update or finish a new menu generation. A dead shell's lock is safe
+  # to clear; an empty pid belongs to a lock that is still starting and is left alone.
+  rm -f "$SHM/carplaymenu-usbreq" "$SHM/carplaymenu-usb.result" "$SHM/carplaymenu-usb.result.tmp"
+  rm -f "$SHM/carplaymenu-usb.sh" "$SHM"/carplaymenu-usb-*.sh
+  if [ -f "$SHM/carplaymenu-usb.lock" ]; then
+    upid=
+    read -r upid < "$SHM/carplaymenu-usb.lock" 2>/dev/null || :
+    case "$upid" in ''|*[!0-9]*) : ;; *) kill -0 "$upid" 2>/dev/null || rm -f "$SHM/carplaymenu-usb.lock" ;; esac
+  fi
+fi
 
 # Bootloop guard. This script writes $D/boot_pending at every boot; the plugin deletes it once the HMI has run with it for a minute
 # (kStableS in cpm.cpp), and "Restart to apply" deletes it before its reboot. Still there at the next boot = that boot failed (an HMI

@@ -50,8 +50,10 @@ def main():
     sens = [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), \d+, "[^"]*"(?:, 0)? \}', cpp)]  # kSens, kColours, kOutlines
     sens += [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), "\w+", "[^"]*" \}', cpp)]  # kCars (hud_car words)
     commands = {int(a) for a in re.findall(r'kAct\w* = (\d+)', cpp)}  # command buttons: kActRestart, kActRestartCarPlay, ...
+    commands |= {int(a) for a in re.findall(r'kAct\w+ = (\d+)', cpp)}  # usb::kActCopy / kActUpdate / ...
+    usb_models = {int(m) for m in re.findall(r'kModel\w+ = (\d+)', cpp)}  # transient success ticks, not persisted options
     handled = {a for a, _, _ in opt} | {a for a, _ in sens} | commands
-    set_models = {m for _, m, _ in opt} | {m for _, m in sens}
+    set_models = {m for _, m, _ in opt} | {m for _, m in sens} | usb_models
 
     def text_of(model_id):
         m = models.get(model_id)
